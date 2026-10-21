@@ -615,16 +615,31 @@ export class SalesforceAdapter extends BaseGRCAdapter {
   // --------------------------------------------------------------------------
   async getFactorChoices(factorSysId: string): Promise<Factor | null> {
     const meta = sf_factor_metadata[factorSysId as keyof typeof sf_factor_metadata];
-    if (!meta) return null;
-    return {
-      sysId: factorSysId,
-      factorSysId: factorSysId,
-      factorName: factorSysId,
-      factorDesc: 'Salesforce Custom Field Factor',
-      guidance: meta.guidance,
-      choiceList: meta.choices,
-      choiceMap: meta.scores
-    };
+    if (meta) {
+      return {
+        sysId: factorSysId,
+        factorSysId: factorSysId,
+        factorName: factorSysId,
+        factorDesc: 'Salesforce Custom Field Factor',
+        guidance: meta.guidance,
+        choiceList: meta.choices,
+        choiceMap: meta.scores
+      };
+    }
+
+    if (this.useLive) {
+      return {
+        sysId: factorSysId,
+        factorSysId: factorSysId,
+        factorName: 'Control Effectiveness',
+        factorDesc: 'Assess whether this control is designed and operating effectively to mitigate the linked risk.',
+        guidance: 'Rate the control effectiveness: Satisfactory (well-designed, operating effectively), Needs Work (partially effective), or Ineffective (not operating as intended or not in place).',
+        choiceList: ['Satisfactory', 'Needs Work', 'Ineffective'],
+        choiceMap: { Satisfactory: 3, 'Needs Work': 2, Ineffective: 1 }
+      };
+    }
+
+    return null;
   }
 
   // --------------------------------------------------------------------------
@@ -680,19 +695,7 @@ export class SalesforceAdapter extends BaseGRCAdapter {
   // getPriorClosedAssessment
   // --------------------------------------------------------------------------
   async getPriorClosedAssessment(riskSysId: string, currentInstanceSysId: string): Promise<{ sysId: string; number: string } | null> {
-    if (this.useLive) {
-      try {
-        const records = await this.querySOQL<any>(
-          `SELECT Id, Name FROM Risk__Risk_Assessment__c WHERE Risk__Risk__c = '${riskSysId}' AND Id != '${currentInstanceSysId}' ORDER BY CreatedDate DESC LIMIT 1`
-        );
-        if (records.length > 0) {
-          return { sysId: records[0].Id, number: records[0].Name || records[0].Id };
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    }
+    // For Salesforce, every run must be a fresh new assessment evaluation (no copy-forward).
     return null;
   }
 

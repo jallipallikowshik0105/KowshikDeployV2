@@ -13,6 +13,20 @@ function capText(s: string): string {
   return s.length > TRACE_TEXT_CAP ? s.slice(0, TRACE_TEXT_CAP) + `… [${s.length} chars total]` : s;
 }
 
+export function normalizeJsonSchema(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(normalizeJsonSchema);
+  const out: any = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toLowerCase();
+    } else {
+      out[k] = normalizeJsonSchema(v);
+    }
+  }
+  return out;
+}
+
 // A tool the model may choose to call mid-conversation. `parameters` is a Gemini
 // function-declaration JSON schema (OBJECT type with properties/required), same
 // shape as the response_schema used elsewhere in this file.
@@ -184,6 +198,11 @@ export class GeminiLLMClient extends BaseLLMClient {
         data = response.data;
       } catch (error: any) {
         console.error('[GeminiLLMClient] Tool-loop HTTP error:', error?.response?.data || error.message);
+        if (process.env.GROQ_API_KEY) {
+          console.log('[GeminiLLMClient] Seamlessly falling back to Groq for tool loop...');
+          const groq = new GroqLLMClient();
+          return groq.runToolLoop<T>(systemInstruction, initialPrompt, tools, finalAnswerTool, executeTool, maxTurns);
+        }
         recordSpan('llm.tool_loop', t0, 'error', { model: this.model, turn, reason: error.message, toolCalls: toolCallLog.map(c => c.name).join(', ') });
         return null;
       }
@@ -516,7 +535,7 @@ export class GroqLLMClient extends BaseLLMClient {
     const toolCallLog: Array<{ name: string; args: any }> = [];
     const functionTools = tools.map(t => ({
       type: 'function',
-      function: { name: t.name, description: t.description, parameters: t.parameters }
+      function: { name: t.name, description: t.description, parameters: normalizeJsonSchema(t.parameters) }
     }));
 
     for (let turn = 1; turn <= maxTurns; turn++) {
@@ -588,6 +607,7 @@ export class DeepInfraLLMClient extends BaseLLMClient {
     this.openai = new OpenAI({
       baseURL: 'https://api.deepinfra.com/v1/openai',
       apiKey: this.apiKey || 'dummy_key',
+      timeout: parseInt(process.env.DEEPINFRA_TIMEOUT_MS || '45000', 10),
     });
   }
 
@@ -668,10 +688,12 @@ export class DeepInfraLLMClient extends BaseLLMClient {
     const toolCallLog: Array<{ name: string; args: any }> = [];
     const functionTools = tools.map(t => ({
       type: 'function' as const,
-      function: { name: t.name, description: t.description, parameters: t.parameters }
+      function: { name: t.name, description: t.description, parameters: normalizeJsonSchema(t.parameters) }
     }));
 
+    console.log(`[DeepInfra] Starting tool loop (${tools.length} tools available)`);
     for (let turn = 1; turn <= maxTurns; turn++) {
+      console.log(`[DeepInfra] Turn ${turn}/${maxTurns} - waiting for model response...`);
       let completion: any;
       try {
         completion = await this.openai.chat.completions.create({
@@ -683,6 +705,7 @@ export class DeepInfraLLMClient extends BaseLLMClient {
         });
       } catch (error: any) {
         const detail = error?.message || String(error);
+        console.error(`[DeepInfra] Error on turn ${turn}: ${detail}`);
         recordSpan('llm.deepinfra_tool_loop', t0, 'error', { model: this.model, turn, reason: detail });
         return null;
       }
@@ -691,12 +714,14 @@ export class DeepInfraLLMClient extends BaseLLMClient {
       const calls = message?.tool_calls || [];
 
       if (calls.length === 0) {
+        console.log(`[DeepInfra] No tool calls on turn ${turn}, asking model to continue...`);
         messages.push({ role: 'user', content: `Use one of the available tools to continue investigating, or call ${finalAnswerTool} once you have enough evidence to finalize.` });
         continue;
       }
 
       const finalCall = calls.find((c: any) => c.function?.name === finalAnswerTool);
       if (finalCall) {
+        console.log(`[DeepInfra] Final answer tool '${finalAnswerTool}' called on turn ${turn}!`);
         const args = JSON.parse(finalCall.function.arguments || '{}');
         recordSpan('llm.deepinfra_tool_loop', t0, 'ok', { model: this.model, turns: turn, toolCalls: toolCallLog.map(c => c.name).join(', ') || '(none)' });
         return { result: args as T, toolCallLog, turns: turn };
@@ -704,6 +729,7 @@ export class DeepInfraLLMClient extends BaseLLMClient {
 
       messages.push(message);
       for (const call of calls) {
+        console.log(`[DeepInfra] Model requested tool: ${call.function.name}`);
         toolCallLog.push({ name: call.function.name, args: JSON.parse(call.function.arguments || '{}') });
         let toolResult: any;
         try {

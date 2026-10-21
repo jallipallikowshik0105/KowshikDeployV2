@@ -3,19 +3,19 @@ import path from 'path';
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 import { SalesforceAdapter } from './adapters/salesforce';
-import { DeepInfraLLMClient } from './llm/llm_client';
+import { GeminiLLMClient } from './llm/llm_client';
 import { InherentAssessmentAgent } from './core/agents';
 
 async function testInherentAssessment() {
-  const riskId = 'a6l8Y000000wrrvQAA';
+  const riskId = process.argv[2] || 'a6lKW0000012ky2YAA';
   console.log(`=======================================================`);
   console.log(` RUNNING INHERENT ASSESSMENT AGENT ON: ${riskId}`);
   console.log(`=======================================================\n`);
 
   const adapter = new SalesforceAdapter();
-  const llm = new DeepInfraLLMClient();
+  const llm = new GeminiLLMClient();
 
-  console.log('1. Adapter and DeepInfra LLM Client initialized.');
+  console.log('1. Adapter and Gemini LLM Client initialized.');
   console.log('2. Executing InherentAssessmentAgent...');
 
   const agent = new InherentAssessmentAgent(adapter, llm);

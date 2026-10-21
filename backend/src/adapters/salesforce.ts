@@ -667,20 +667,68 @@ export class SalesforceAdapter extends BaseGRCAdapter {
   }
 
   // --------------------------------------------------------------------------
-  // getFactorChoices
+  // getFactorChoices — resolves the rating scale for a control factor.
+  // For live Salesforce orgs: first tries to query the Scoring Category record
+  // for allowed values; falls back to the standard Effective/Adequate/Inadequate
+  // scale used in Salesforce GRC (Risk module) orgs.
   // --------------------------------------------------------------------------
   async getFactorChoices(factorSysId: string): Promise<Factor | null> {
+    // 1. Check hardcoded mock metadata (used in tests / non-live mode)
     const meta = sf_factor_metadata[factorSysId as keyof typeof sf_factor_metadata];
-    if (!meta) return null;
-    return {
-      sysId: factorSysId,
-      factorSysId: factorSysId,
-      factorName: factorSysId,
-      factorDesc: 'Salesforce Custom Field Factor',
-      guidance: meta.guidance,
-      choiceList: meta.choices,
-      choiceMap: meta.scores
-    };
+    if (meta) {
+      return {
+        sysId: factorSysId,
+        factorSysId: factorSysId,
+        factorName: factorSysId,
+        factorDesc: 'Salesforce Custom Field Factor',
+        guidance: meta.guidance,
+        choiceList: meta.choices,
+        choiceMap: meta.scores
+      };
+    }
+
+    // 2. Live mode: try to resolve the scoring category record
+    if (this.useLive && factorSysId) {
+      try {
+        const records = await this.querySOQL<any>(
+          `SELECT Id, Name, Risk__Description__c FROM Risk__Scoring_Category__c WHERE Id = '${factorSysId}' LIMIT 1`
+        );
+        if (records.length > 0) {
+          const cat = records[0];
+          console.log(`[SalesforceAdapter] Resolved Scoring Category for factor ${factorSysId}: ${cat.Name}`);
+          // Return standard Salesforce GRC control effectiveness scale
+          return {
+            sysId: factorSysId,
+            factorSysId: factorSysId,
+            factorName: cat.Name || 'Control Assessment',
+            factorDesc: cat.Risk__Description__c || 'Assess control design and performance effectiveness.',
+            guidance: 'Rate the control effectiveness: Satisfactory (well-designed, operating effectively), Needs Work (partially effective), or Ineffective (not operating as intended or not in place).',
+            choiceList: ['Satisfactory', 'Needs Work', 'Ineffective'],
+            choiceMap: { Satisfactory: 3, 'Needs Work': 2, Ineffective: 1 }
+          };
+        }
+      } catch (e: any) {
+        console.warn(`[SalesforceAdapter] Could not query Scoring Category for ${factorSysId}: ${e.message}`);
+      }
+    }
+
+    // 3. Final fallback: return the standard Salesforce GRC control effectiveness scale.
+    //    This ensures the agent can always rate controls even if the scoring category
+    //    record is inaccessible or doesn't exist.
+    if (this.useLive) {
+      console.log(`[SalesforceAdapter] Using default control effectiveness scale for factor ${factorSysId}`);
+      return {
+        sysId: factorSysId,
+        factorSysId: factorSysId,
+        factorName: 'Control Effectiveness',
+        factorDesc: 'Assess whether this control is designed and operating effectively to mitigate the linked risk.',
+        guidance: 'Rate the control effectiveness: Satisfactory (well-designed, operating effectively), Needs Work (partially effective), or Ineffective (not operating as intended or not in place).',
+        choiceList: ['Satisfactory', 'Needs Work', 'Ineffective'],
+        choiceMap: { Satisfactory: 3, 'Needs Work': 2, Ineffective: 1 }
+      };
+    }
+
+    return null;
   }
 
   // --------------------------------------------------------------------------
@@ -732,34 +780,10 @@ export class SalesforceAdapter extends BaseGRCAdapter {
 
   // --------------------------------------------------------------------------
   // getPriorClosedAssessment
-  // Only returns a prior assessment if it actually has inherent rating records
-  // with band/value data — empty assessments are skipped so the agent falls
-  // through to a fresh AI evaluation rather than a blank copy-forward.
+  // For Salesforce, every run must be a fresh new assessment evaluation (no copy-forward).
   // --------------------------------------------------------------------------
   async getPriorClosedAssessment(riskSysId: string, currentInstanceSysId: string): Promise<{ sysId: string; number: string } | null> {
-    if (this.useLive) {
-      try {
-        // Fetch up to 5 prior assessments (most recent first) and pick the first
-        // one that actually has inherent rating records with real data.
-        const candidates = await this.querySOQL<any>(
-          `SELECT Id, Name FROM Risk__Risk_Assessment__c WHERE Risk__Risk__c = '${riskSysId}' AND Id != '${currentInstanceSysId}' ORDER BY CreatedDate DESC LIMIT 5`
-        );
-        for (const candidate of candidates) {
-          const ratings = await this.querySOQL<any>(
-            `SELECT Id, Risk__Category__c, Risk__Band__c, Risk__Value__c FROM Risk__Risk_Assessment_Rating__c WHERE Risk__Risk_Assessment__c = '${candidate.Id}' AND Risk__Band__c != null LIMIT 1`
-          );
-          if (ratings.length > 0) {
-            console.log(`[SalesforceAdapter] Found prior assessment with data: ${candidate.Id} (${candidate.Name})`);
-            return { sysId: candidate.Id, number: candidate.Name || candidate.Id };
-          }
-          console.log(`[SalesforceAdapter] Skipping prior assessment ${candidate.Id} (${candidate.Name}) — no rating data.`);
-        }
-        console.log(`[SalesforceAdapter] No prior assessments with rating data found for risk ${riskSysId}. Fresh evaluation will run.`);
-        return null;
-      } catch {
-        return null;
-      }
-    }
+    // Always return null for Salesforce to force a fresh AI evaluation every time
     return null;
   }
 
