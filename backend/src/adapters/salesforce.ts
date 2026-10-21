@@ -294,7 +294,6 @@ export class SalesforceAdapter extends BaseGRCAdapter {
           Risk__Risk_Assessment__c: assessmentId,
           Risk__Category__c: 'Likelihood',
           Risk__Mitigation__c: 'Inherent',
-          Risk__Is_Likelihood_Type__c: true,
           Risk__Is_Likelihood_Scoring_Category__c: true,
           ...(scoringCatId ? { Risk__Scoring_Category__c: scoringCatId } : {})
         });
@@ -312,7 +311,6 @@ export class SalesforceAdapter extends BaseGRCAdapter {
           Risk__Risk_Assessment__c: assessmentId,
           Risk__Category__c: 'Impact',
           Risk__Mitigation__c: 'Inherent',
-          Risk__Is_Likelihood_Type__c: false,
           Risk__Is_Likelihood_Scoring_Category__c: false,
           ...(scoringCatId ? { Risk__Scoring_Category__c: scoringCatId } : {})
         });
@@ -628,7 +626,9 @@ export class SalesforceAdapter extends BaseGRCAdapter {
             const isLikelihood = r.Risk__Category__c === 'Likelihood';
             return {
               sysId: r.Id,
-              factorSysId: r.Id,
+              // factorSysId must be the category name ('Likelihood'/'Impact') so that
+              // getPriorControlAnswer can look up the prior assessment's rating by category.
+              factorSysId: r.Risk__Category__c,
               factorName: r.Risk__Category__c,
               factorDesc: `Inherent ${r.Risk__Category__c} Rating — assess this risk dimension before controls.`,
               guidance: isLikelihood
@@ -732,16 +732,29 @@ export class SalesforceAdapter extends BaseGRCAdapter {
 
   // --------------------------------------------------------------------------
   // getPriorClosedAssessment
+  // Only returns a prior assessment if it actually has inherent rating records
+  // with band/value data — empty assessments are skipped so the agent falls
+  // through to a fresh AI evaluation rather than a blank copy-forward.
   // --------------------------------------------------------------------------
   async getPriorClosedAssessment(riskSysId: string, currentInstanceSysId: string): Promise<{ sysId: string; number: string } | null> {
     if (this.useLive) {
       try {
-        const records = await this.querySOQL<any>(
-          `SELECT Id, Name FROM Risk__Risk_Assessment__c WHERE Risk__Risk__c = '${riskSysId}' AND Id != '${currentInstanceSysId}' ORDER BY CreatedDate DESC LIMIT 1`
+        // Fetch up to 5 prior assessments (most recent first) and pick the first
+        // one that actually has inherent rating records with real data.
+        const candidates = await this.querySOQL<any>(
+          `SELECT Id, Name FROM Risk__Risk_Assessment__c WHERE Risk__Risk__c = '${riskSysId}' AND Id != '${currentInstanceSysId}' ORDER BY CreatedDate DESC LIMIT 5`
         );
-        if (records.length > 0) {
-          return { sysId: records[0].Id, number: records[0].Name || records[0].Id };
+        for (const candidate of candidates) {
+          const ratings = await this.querySOQL<any>(
+            `SELECT Id, Risk__Category__c, Risk__Band__c, Risk__Value__c FROM Risk__Risk_Assessment_Rating__c WHERE Risk__Risk_Assessment__c = '${candidate.Id}' AND Risk__Band__c != null LIMIT 1`
+          );
+          if (ratings.length > 0) {
+            console.log(`[SalesforceAdapter] Found prior assessment with data: ${candidate.Id} (${candidate.Name})`);
+            return { sysId: candidate.Id, number: candidate.Name || candidate.Id };
+          }
+          console.log(`[SalesforceAdapter] Skipping prior assessment ${candidate.Id} (${candidate.Name}) — no rating data.`);
         }
+        console.log(`[SalesforceAdapter] No prior assessments with rating data found for risk ${riskSysId}. Fresh evaluation will run.`);
         return null;
       } catch {
         return null;
@@ -750,7 +763,47 @@ export class SalesforceAdapter extends BaseGRCAdapter {
     return null;
   }
 
+  // --------------------------------------------------------------------------
+  // getPriorControlAnswer — retrieves a prior inherent rating row by category name
+  // For Salesforce: factorSysId is the rating record's own Id, or the category
+  // name ('Likelihood' or 'Impact'). We look up by category name.
+  // --------------------------------------------------------------------------
   async getPriorControlAnswer(priorInstanceSysId: string, controlSysId: string, factorSysId: string) {
+    if (this.useLive) {
+      try {
+        // factorSysId for Salesforce inherent factors is the rating record ID
+        // from the PRIOR assessment — but in the copy-forward path the agent
+        // passes factor.factorSysId which is the Salesforce rating record Id from
+        // getAnswerableManualRows (which uses the CURRENT assessment). We instead
+        // match by the category name embedded in factorName.
+        // The factorSysId will be the literal string 'Likelihood' or 'Impact'
+        // (set in getAnswerableManualRows as r.Risk__Category__c).
+        const categoryName = factorSysId;
+        const records = await this.querySOQL<any>(
+          `SELECT Id, Risk__Category__c, Risk__Band__c, Risk__Value__c, Risk__Justification__c FROM Risk__Risk_Assessment_Rating__c WHERE Risk__Risk_Assessment__c = '${priorInstanceSysId}' AND Risk__Category__c = '${categoryName}' AND Risk__Band__c != null LIMIT 1`
+        );
+        if (records.length > 0) {
+          const r = records[0];
+          // Map band label back to integer score for writeInherentFactor
+          const bandScoreMap: Record<string, number> = { '1': 1, '2': 2, '3': 3, 'Low': 1, 'Moderate': 2, 'High': 3 };
+          const bandLabelMap: Record<string, string> = { '1': 'Low', '2': 'Moderate', '3': 'High' };
+          const score = bandScoreMap[r.Risk__Band__c] || 2;
+          const ratingLabel = bandLabelMap[r.Risk__Band__c] || r.Risk__Band__c;
+          console.log(`[SalesforceAdapter] getPriorControlAnswer: ${categoryName} = Band ${r.Risk__Band__c} (${ratingLabel}) from assessment ${priorInstanceSysId}`);
+          return {
+            factorResponse: String(score),
+            qualativeResponse: score,
+            ratingLabel,
+            comments: r.Risk__Justification__c || `Prior inherent ${categoryName} rating: ${ratingLabel}`,
+            fingerprint: null
+          };
+        }
+        return null;
+      } catch (e: any) {
+        console.warn(`[SalesforceAdapter] getPriorControlAnswer failed: ${e.message}`);
+        return null;
+      }
+    }
     return null;
   }
 
@@ -851,7 +904,6 @@ export class SalesforceAdapter extends BaseGRCAdapter {
         // Update the child rating record with full scoring details
         await this.restUpdate('Risk__Risk_Assessment_Rating__c', rowSysId, {
           Risk__Band__c: bandData.band,
-          Risk__Band_Number__c: bandData.bandNum,
           Risk__Best_Case__c: bandData.bestCase,
           Risk__Value__c: bandData.value,
           Risk__Worst_Case__c: bandData.worstCase,
@@ -1176,7 +1228,8 @@ export class SalesforceAdapter extends BaseGRCAdapter {
   async writeFailure(rowSysId: string, reason: string): Promise<void> {
     if (this.useLive) {
       try {
-        await this.restUpdate('Risk__Control_Assessment__c', rowSysId, {
+        const sobjectName = rowSysId.startsWith('a8y') ? 'Risk__Risk_Assessment_Rating__c' : 'Risk__Control_Assessment__c';
+        await this.restUpdate(sobjectName, rowSysId, {
           Risk__Justification__c: `❌ Ema Assessment failed: ${reason}`
         });
       } catch {

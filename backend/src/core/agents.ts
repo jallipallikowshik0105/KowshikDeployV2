@@ -970,7 +970,7 @@ export class InherentAssessmentAgent {
     // same risk exists at all, reuse it wholesale rather than re-litigating every factor
     // — unlike Control Effectiveness, which fingerprints each control individually
     // because its evidence genuinely does change run to run.
-    const priorInstanceSysId = await this.adapter.getPriorClosedAssessment(inst.riskSysId, instanceSysId);
+    const priorInstanceSysId = await this.adapter.getPriorClosedAssessment(inst.riskSysId, inst.sysId);
     tracer.log('INFO', { priorNumber: priorInstanceSysId ? priorInstanceSysId.number : 'none' });
     if (priorInstanceSysId) {
       for (const factor of factors) {
