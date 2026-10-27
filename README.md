@@ -12,19 +12,19 @@
 3. [The AI Agent Suite](#-the-ai-agent-suite)
 4. [Dual-Model Governance & Verification](#-dual-model-governance--verification)
 5. [Multi-Instance Isolation & Security Architecture](#-multi-instance-isolation--security-architecture)
-6. [Data Scientist & ML Engineer Deep-Dive](#-data-scientist--ml-engineer-deep-dive)
+6. [AI Engineers & Technical Deep-Dive](#-ai-engineers--technical-deep-dive)
    - [Prompt Engineering & Reasoning Architectures](#prompt-engineering--reasoning-architectures)
    - [Multi-Turn Tool-Calling State Machine](#multi-turn-tool-calling-state-machine)
    - [Embeddings, Semantic Vector Matching & Thresholding](#embeddings-semantic-vector-matching--thresholding)
    - [Hallucination Mitigation & Dual-Model Verification Loop](#hallucination-mitigation--dual-model-verification-loop)
    - [Self-Healing Schema Drift & Polymorphic Resolution](#self-healing-schema-drift--polymorphic-resolution)
-   - [Data Science Debugging Recipes & Failure Analysis](#data-science-debugging-recipes--failure-analysis)
+   - [Technical Debugging Recipes & Failure Analysis](#technical-debugging-recipes--failure-analysis)
 7. [Observability & Telemetry Engine](#-observability--telemetry-engine)
    - [Why Observability Was Not Showing in Vercel UI (Root Cause Analysis & Fix)](#why-observability-was-not-showing-in-vercel-ui-root-cause-analysis--fix)
    - [Observability Trace Retention & Durability Engine](#-observability-trace-retention--durability-engine)
    - [The 3-Box Step Lifecycle Architecture (Input ➔ Processing ➔ Output)](#-the-3-box-step-lifecycle-architecture-input--processing--output)
    - [Step Category Breakdown](#step-category-breakdown)
-   - [Step-by-Step Execution Walkthrough for Data Scientists](#-step-by-step-execution-walkthrough-for-data-scientists)
+   - [Step-by-Step Execution Walkthrough for Engineers & Auditors](#-step-by-step-execution-walkthrough-for-engineers--auditors)
    - [Latency Waterfall & Token Cost Economics](#️-latency-waterfall--token-cost-economics)
    - [Trace Exporting & Interactive Controls](#-trace-exporting--interactive-controls)
    - [Spans, Traces, and Metric Payloads](#spans-traces-and-metric-payloads)
@@ -123,9 +123,9 @@ The hub supports multi-tenant isolation where one backend service connects to mu
 
 ---
 
-## 🔬 Data Scientist & ML Engineer Deep-Dive
+## 🔬 AI Engineers & Technical Deep-Dive
 
-For Data Scientists, ML Engineers, and Applied AI Researchers working on this platform, the following sections provide deep architectural and mathematical insights into how decisions are made and how to debug model behavior.
+For AI Engineers, Systems Architects, and Technical Auditors working on this platform, the following sections provide deep architectural and mathematical insights into how decisions are made and how to debug model behavior.
 
 ### Prompt Engineering & Reasoning Architectures
 
@@ -196,7 +196,7 @@ Enterprise schemas frequently drift when administrators add or alter custom fiel
 - **Dynamic Field Sniffing**: Platform adapters inspect field catalogs upon first initialization.
 - **Self-Healing Fallbacks**: If a write fails due to an unexpected missing column, the adapter removes the unsupported column, records a `selfHeal` span, and re-executes the write.
 
-### Data Science Debugging Recipes & Failure Analysis
+### Technical Debugging Recipes & Failure Analysis
 
 #### Recipe 1: Inspecting the Full Prompt and Raw Model Output
 Open the **Observability** tab in the UI:
@@ -244,7 +244,7 @@ When deploying to Vercel, users observed that the **AI Observability** dashboard
 
 #### Root Cause 3: Trace Sanitization Stripping Metadata
 - **Issue**: The backend sanitization function stripped all `metadata` (including `prompt`, `response`, `soql`, `table`, and `model`) from spans, causing the UI's collapsible details to render blank.
-- **Fix**: Maintained the rich span metadata while preserving instance boundaries, allowing data scientists to inspect verbatim prompts and responses.
+- **Fix**: Maintained the rich span metadata while preserving instance boundaries, allowing engineers and auditors to inspect verbatim prompts and responses.
 
 #### Root Cause 4: Vercel Serverless Function Statelessness
 - **Issue**: Vercel serverless functions are ephemeral. In-memory trace stores disappear across invocations and cold starts.
@@ -295,7 +295,7 @@ Every step an agent takes is now rendered as a numbered **Step Lifecycle Card** 
 
 ---
 
-### 🧪 Step-by-Step Execution Walkthrough for Data Scientists
+### 🧪 Step-by-Step Execution Walkthrough for Engineers & Auditors
 
 To inspect what an agent is doing at every stage of execution, open any trace card in the **AI Observability** dashboard. Here is how a representative 4-step run unfolds:
 
@@ -347,7 +347,7 @@ Each trace card includes an interactive **visual waterfall bar** and token consu
 
 ### 📥 Trace Exporting & Interactive Controls
 
-For Data Scientists and ML Researchers conducting offline statistical analysis or running Jupyter evaluation notebooks:
+For AI Engineers, Risk Analysts, and Technical Auditors conducting offline analysis or running Jupyter evaluation notebooks:
 
 - **📥 Export JSON**: Downloads the complete flight recorder history as a timestamped `grc-observability-traces-<timestamp>.json` file.
 - **Agent Filter Dropdown**: Quickly filter the dashboard to isolate specific agents (`Risk-Control Mapping`, `Control Effectiveness`, `Inherent Assessment`, `LRR Obligation`, etc.).

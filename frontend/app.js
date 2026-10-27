@@ -447,7 +447,7 @@ function escapeHtml(s) {
 }
 
 // ============================================================================
-// AI Observability (Persistent, Rich & Data Scientist Optimized)
+// AI Observability (Persistent, Rich & Engineering-Grade)
 // ============================================================================
 const TRACES_STORAGE_KEY = 'grc_observability_traces_cache_v2';
 
@@ -620,7 +620,7 @@ async function refreshObservability() {
   }
 }
 
-/** Export all traces as a downloadable JSON file for Jupyter/Python Data Science workflows */
+/** Export all traces as a downloadable JSON file for offline technical and audit workflows */
 function exportAllTracesJson() {
   if (!observabilityTraces || observabilityTraces.length === 0) {
     alert('No traces available to export.');
@@ -684,7 +684,7 @@ function detailBlock(label, text) {
   return `<details class="obs-span-detail"><summary>${escapeHtml(label)}</summary><pre>${escapeHtml(textStr)}</pre></details>`;
 }
 
-/** Synthesize human-friendly Data Scientist explanation for a span */
+/** Synthesize human-friendly engineering & audit explanation for a span */
 function getSpanExplanation(name, m, dur) {
   const n = (name || '').toLowerCase();
   if (n.startsWith('llm.tool_loop')) {
