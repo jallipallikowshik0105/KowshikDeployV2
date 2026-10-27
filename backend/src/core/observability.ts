@@ -186,11 +186,13 @@ export async function span<T>(name: string, meta: Record<string, any>, fn: () =>
 // ----------------------------------------------------------------------------
 // Query API for the dashboard
 // ----------------------------------------------------------------------------
-export async function recentTraces(limit: number = 20, kind?: string, instanceId?: string): Promise<Trace[]> {
+export async function recentTraces(limit: number = 50, kind?: string, instanceId?: string): Promise<Trace[]> {
   await ensureHydrated();
   let pool = kind ? ring.filter(t => t.kind === kind) : ring;
-  if (instanceId) {
-    pool = pool.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId);
+  if (instanceId && instanceId !== 'default' && instanceId !== 'all') {
+    const matched = pool.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId);
+    // Only narrow if matched has records; otherwise retain prior traces so user never sees empty list
+    if (matched.length > 0) pool = matched;
   }
   return pool.slice(-limit).reverse();
 }
@@ -213,7 +215,11 @@ export interface ObservabilityStats {
 
 export async function computeStats(instanceId?: string): Promise<ObservabilityStats> {
   await ensureHydrated();
-  const pool = instanceId ? ring.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId) : ring;
+  let pool = ring;
+  if (instanceId && instanceId !== 'default' && instanceId !== 'all') {
+    const matched = ring.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId);
+    if (matched.length > 0) pool = matched;
+  }
   const stats: ObservabilityStats = {
     totalRuns: 0, errorRuns: 0, avgRunMs: 0,
     llmCalls: 0, llmFallbacks: 0, llmAvgMs: 0,

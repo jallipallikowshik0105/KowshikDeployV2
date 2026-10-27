@@ -234,10 +234,23 @@ Columns:
           <div class="obs-filter-row">
             <input type="text" id="obs-search" placeholder="Search platform, agent, table, SOQL, error text..."
               oninput="renderObservabilityTraces()">
+            <select id="obs-agent-filter" class="obs-filter-select" onchange="renderObservabilityTraces()">
+              <option value="">All Agents</option>
+              <option value="risk-control">Risk-Control Mapping</option>
+              <option value="control-effectiveness">Control Effectiveness</option>
+              <option value="inherent-assessment">Inherent Assessment</option>
+              <option value="authority-document-citation">LRR Obligation</option>
+              <option value="citation-risk">Citation to Risk</option>
+              <option value="obligation-control">Obligation-Control Objective</option>
+            </select>
             <label class="obs-filter-checkbox"><input type="checkbox" id="obs-errors-only"
                 onchange="renderObservabilityTraces()"> Errors/fallbacks only</label>
             <button class="btn-retry-connection" id="btn-obs-expand-all" onclick="toggleAllTraces()"
               title="Expand/collapse all">Expand all</button>
+            <button class="btn-retry-connection" id="btn-obs-export" onclick="exportAllTracesJson()"
+              title="Export all traces as JSON for Python / data science analysis">📥 Export JSON</button>
+            <button class="btn-retry-connection" id="btn-obs-clear" onclick="clearObservabilityTraces()"
+              title="Clear stored traces" style="color: #f87171;">🗑️ Clear</button>
           </div>
           <div id="obs-traces">
             <p class="field-hint">No traces yet — run an agent from the Sandbox tab, then hit Refresh.</p>

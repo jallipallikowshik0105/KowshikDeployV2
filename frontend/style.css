@@ -789,12 +789,114 @@ pre {
   cursor: pointer;
   font-size: 0.7rem;
   padding: 0.2rem 0.55rem;
+  transition: all 0.2s ease;
 }
 
 .obs-copy-btn:hover {
   color: #fff;
   border-color: var(--primary);
+  background: rgba(99, 102, 241, 0.1);
 }
+
+/* Rich Observability Pills & Metrics */
+.obs-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.obs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.68rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.obs-pill.agent { border-color: rgba(99, 102, 241, 0.3); color: #a5b4fc; background: rgba(99, 102, 241, 0.08); }
+.obs-pill.platform { border-color: rgba(56, 189, 248, 0.3); color: #7dd3fc; background: rgba(56, 189, 248, 0.08); }
+.obs-pill.tokens { border-color: rgba(234, 179, 8, 0.3); color: #fde047; background: rgba(234, 179, 8, 0.08); }
+.obs-pill.verifier { border-color: rgba(168, 85, 247, 0.3); color: #d8b4fe; background: rgba(168, 85, 247, 0.08); }
+
+/* Latency Waterfall Bar */
+.obs-waterfall-container {
+  margin-top: 0.5rem;
+  width: 100%;
+}
+
+.obs-waterfall-bar {
+  display: flex;
+  height: 5px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.obs-waterfall-segment {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+.obs-waterfall-segment.db { background: #38bdf8; }
+.obs-waterfall-segment.llm { background: #a855f7; }
+.obs-waterfall-segment.write { background: #34d399; }
+.obs-waterfall-segment.other { background: #94a3b8; }
+
+.obs-waterfall-legend {
+  display: flex;
+  gap: 0.8rem;
+  margin-top: 0.25rem;
+  font-size: 0.65rem;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.obs-waterfall-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 0.25rem;
+}
+
+/* Span Category Badges */
+.obs-span-cat {
+  font-size: 0.65rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-weight: 600;
+  display: inline-block;
+  margin-right: 0.4rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.obs-span-cat.llm { background: rgba(168, 85, 247, 0.2); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
+.obs-span-cat.query { background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
+.obs-span-cat.write { background: rgba(52, 211, 153, 0.2); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.3); }
+.obs-span-cat.verify { background: rgba(244, 114, 182, 0.2); color: #f472b6; border: 1px solid rgba(244, 114, 182, 0.3); }
+.obs-span-cat.heal { background: rgba(251, 191, 36, 0.2); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.3); }
+
+/* Data Scientist Explanations */
+.obs-ds-summary {
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.85);
+  margin: 0.25rem 0;
+  line-height: 1.35;
+}
+
+.obs-filter-select {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-white);
+  border-radius: 8px;
+  color: #fff;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.82rem;
+}
+.obs-filter-select option { background: #18181b; color: #fff; }
+
 
 .onboard-live-card input[type="text"] {
   width: 100%;
