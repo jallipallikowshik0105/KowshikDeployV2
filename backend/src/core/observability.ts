@@ -186,9 +186,12 @@ export async function span<T>(name: string, meta: Record<string, any>, fn: () =>
 // ----------------------------------------------------------------------------
 // Query API for the dashboard
 // ----------------------------------------------------------------------------
-export async function recentTraces(limit: number = 20, kind?: string): Promise<Trace[]> {
+export async function recentTraces(limit: number = 20, kind?: string, instanceId?: string): Promise<Trace[]> {
   await ensureHydrated();
-  const pool = kind ? ring.filter(t => t.kind === kind) : ring;
+  let pool = kind ? ring.filter(t => t.kind === kind) : ring;
+  if (instanceId) {
+    pool = pool.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId);
+  }
   return pool.slice(-limit).reverse();
 }
 
@@ -208,8 +211,9 @@ export interface ObservabilityStats {
   selfHeals: number;
 }
 
-export async function computeStats(): Promise<ObservabilityStats> {
+export async function computeStats(instanceId?: string): Promise<ObservabilityStats> {
   await ensureHydrated();
+  const pool = instanceId ? ring.filter(t => !t.meta?.instanceId || t.meta?.instanceId === instanceId) : ring;
   const stats: ObservabilityStats = {
     totalRuns: 0, errorRuns: 0, avgRunMs: 0,
     llmCalls: 0, llmFallbacks: 0, llmAvgMs: 0,
@@ -220,7 +224,7 @@ export async function computeStats(): Promise<ObservabilityStats> {
   };
   let runMsSum = 0, llmMsSum = 0;
 
-  for (const t of ring) {
+  for (const t of pool) {
     stats.totalRuns++;
     if (t.status === 'error') stats.errorRuns++;
     runMsSum += t.durationMs || 0;
@@ -228,7 +232,7 @@ export async function computeStats(): Promise<ObservabilityStats> {
     for (const s of t.spans) {
       if (s.name.startsWith('llm.')) {
         stats.llmCalls++;
-        llmMsSum += s.durationMs;
+        llmMsSum += s.durationMs || 0;
         if (s.status === 'fallback') stats.llmFallbacks++;
       } else if (s.name.startsWith('embeddings.')) {
         stats.embeddingCalls++;
@@ -239,7 +243,7 @@ export async function computeStats(): Promise<ObservabilityStats> {
       } else if (s.name === 'platform.create' || s.name === 'platform.update') {
         stats.platformWrites++;
         if (s.status === 'error') stats.platformWriteErrors++;
-        if (s.meta.selfHeal) stats.selfHeals++;
+        if (s.meta?.selfHeal) stats.selfHeals++;
       }
     }
   }
@@ -248,3 +252,4 @@ export async function computeStats(): Promise<ObservabilityStats> {
   stats.llmAvgMs = stats.llmCalls > 0 ? Math.round(llmMsSum / stats.llmCalls) : 0;
   return stats;
 }
+

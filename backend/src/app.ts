@@ -446,33 +446,39 @@ app.post('/api/run-agent', async (req, res) => {
     };
 
     try {
-      const result = await obsService.withTrace(
-        instanceId,
+      const result = await withTrace(
         'run-agent',
-        async (recordSpan) => {
-          recordSpan('agent-start', { agent, platform, targetId, jobId });
+        { platform, agent, targetId, instanceId, jobId },
+        async () => {
+          return await obsService.withTrace(
+            instanceId,
+            'run-agent',
+            async (recordSpan) => {
+              recordSpan('agent-start', { agent, platform, targetId, jobId });
 
-          let agentResult: any;
-          if (agent === 'control-effectiveness') {
-            agentResult = await new ControlEffectivenessAgent(adapter, llmClient).execute(targetId);
-          } else if (agent === 'inherent-assessment') {
-            agentResult = await new InherentAssessmentAgent(adapter, llmClient).execute(targetId);
-          } else if (agent === 'issue-identification') {
-            agentResult = await new IssueIdentificationAgent(adapter, llmClient).execute(targetId);
-          } else if (agent === 'authority-document-citation' || agent === 'lrr-obligation-mapping' || agent === 'regulatory-decomposition') {
-            agentResult = await new AuthorityDocumentCitationAgent(adapter, llmClient).execute(targetId, req.body.options || req.body);
-          } else if (agent === 'citation-risk-mapping') {
-            agentResult = await new CitationRiskMappingAgent(adapter, llmClient).execute(targetId);
-          } else if (agent === 'obligation-control-objective-mapping') {
-            agentResult = await new ObligationControlObjectiveMappingAgent(adapter, llmClient).execute(targetId);
-          } else {
-            agentResult = await new RiskControlMappingAgent(adapter, llmClient).execute(targetId);
-          }
+              let agentResult: any;
+              if (agent === 'control-effectiveness') {
+                agentResult = await new ControlEffectivenessAgent(adapter, llmClient).execute(targetId);
+              } else if (agent === 'inherent-assessment') {
+                agentResult = await new InherentAssessmentAgent(adapter, llmClient).execute(targetId);
+              } else if (agent === 'issue-identification') {
+                agentResult = await new IssueIdentificationAgent(adapter, llmClient).execute(targetId);
+              } else if (agent === 'authority-document-citation' || agent === 'lrr-obligation-mapping' || agent === 'regulatory-decomposition') {
+                agentResult = await new AuthorityDocumentCitationAgent(adapter, llmClient).execute(targetId, req.body.options || req.body);
+              } else if (agent === 'citation-risk-mapping') {
+                agentResult = await new CitationRiskMappingAgent(adapter, llmClient).execute(targetId);
+              } else if (agent === 'obligation-control-objective-mapping') {
+                agentResult = await new ObligationControlObjectiveMappingAgent(adapter, llmClient).execute(targetId);
+              } else {
+                agentResult = await new RiskControlMappingAgent(adapter, llmClient).execute(targetId);
+              }
 
-          recordSpan('agent-complete', { agent, platform, jobId });
-          return agentResult;
-        },
-        { platform, agent, targetId, instanceId, jobId }
+              recordSpan('agent-complete', { agent, platform, jobId });
+              return agentResult;
+            },
+            { platform, agent, targetId, instanceId, jobId }
+          );
+        }
       );
 
       jobRecord.status = 'completed';
@@ -600,30 +606,64 @@ app.post('/api/map-excel', upload.single('file'), async (req, res) => {
 app.get('/api/observability/traces', async (req, res) => {
   const instanceId = req.instanceId; // ✅ From isolation middleware
   const limit = Math.min(parseInt(String(req.query.limit || '20'), 10) || 20, 100);
+  const kind = req.query.kind ? String(req.query.kind) : undefined;
 
-  // ✅ ISOLATION: Get traces for THIS instance only
-  const traces = obsService.getTracesForInstance(instanceId, limit);
-  const sanitized = traces.map(t => obsService.sanitizeTraceForResponse(t));
+  // 1. Retrieve rich traces from core observability (persisted via Vercel Blob / disk)
+  const durableTraces = await recentTraces(limit, kind, instanceId);
+
+  // 2. Also retrieve from instance service as backup/in-memory
+  const instanceTraces = obsService.getTracesForInstance(instanceId, limit);
+
+  // If durable traces exist, return them; otherwise adapt instance traces to the full schema
+  let tracesToReturn = durableTraces;
+  if (!tracesToReturn || tracesToReturn.length === 0) {
+    tracesToReturn = instanceTraces.map(t => ({
+      traceId: t.traceId,
+      kind: t.name || 'run-agent',
+      meta: { ...(t.metadata || {}), instanceId: t.instanceId },
+      startedAt: new Date(t.startTime).toISOString(),
+      endedAt: t.endTime ? new Date(t.endTime).toISOString() : undefined,
+      durationMs: t.endTime ? (t.endTime - t.startTime) : 0,
+      status: 'ok',
+      spans: (t.spans || []).map(s => ({
+        name: s.name,
+        startedAt: new Date(s.timestamp).toISOString(),
+        durationMs: s.duration || 0,
+        status: (s.name.includes('error') ? 'error' : 'ok') as any,
+        meta: s.metadata || {}
+      }))
+    }));
+  }
 
   res.json({
     success: true,
     instanceId, // ✅ Proof of isolation
-    traceCount: sanitized.length,
-    traces: sanitized
+    traceCount: tracesToReturn.length,
+    traces: tracesToReturn
   });
 });
 
 app.get('/api/observability/stats', async (req, res) => {
   const instanceId = req.instanceId; // ✅ From isolation middleware
 
-  // ✅ ISOLATION: Get stats for THIS instance only
-  const stats = obsService.getStatsForInstance(instanceId);
+  const computed = await computeStats(instanceId);
+  const instanceStats = obsService.getStatsForInstance(instanceId);
   const cacheStats = cacheService.getStatsForInstance(instanceId);
+
+  // Merge computed counters with instance partition info
+  const mergedStats = {
+    ...computed,
+    totalRuns: computed.totalRuns || instanceStats.traceCount || 0,
+    traceCount: instanceStats.traceCount || computed.totalRuns || 0,
+    avgSpansPerTrace: instanceStats.avgSpansPerTrace || 0,
+    instanceId
+  };
 
   res.json({
     success: true,
     instanceId, // ✅ Proof of isolation
-    observability: stats,
+    stats: mergedStats, // ✅ For frontend app.js (statsRes.stats)
+    observability: mergedStats, // ✅ Backward compatibility
     cache: cacheStats
   });
 });
