@@ -21,6 +21,12 @@
    - [Data Science Debugging Recipes & Failure Analysis](#data-science-debugging-recipes--failure-analysis)
 7. [Observability & Telemetry Engine](#-observability--telemetry-engine)
    - [Why Observability Was Not Showing in Vercel UI (Root Cause Analysis & Fix)](#why-observability-was-not-showing-in-vercel-ui-root-cause-analysis--fix)
+   - [Observability Trace Retention & Durability Engine](#-observability-trace-retention--durability-engine)
+   - [The 3-Box Step Lifecycle Architecture (Input ➔ Processing ➔ Output)](#-the-3-box-step-lifecycle-architecture-input--processing--output)
+   - [Step Category Breakdown](#step-category-breakdown)
+   - [Step-by-Step Execution Walkthrough for Data Scientists](#-step-by-step-execution-walkthrough-for-data-scientists)
+   - [Latency Waterfall & Token Cost Economics](#️-latency-waterfall--token-cost-economics)
+   - [Trace Exporting & Interactive Controls](#-trace-exporting--interactive-controls)
    - [Spans, Traces, and Metric Payloads](#spans-traces-and-metric-payloads)
    - [Durable Serverless Storage (Vercel Blob & Local JSONL)](#durable-serverless-storage-vercel-blob--local-jsonl)
 8. [Vercel Deployment & Environment Configuration](#-vercel-deployment--environment-configuration)
@@ -243,6 +249,112 @@ When deploying to Vercel, users observed that the **AI Observability** dashboard
 #### Root Cause 4: Vercel Serverless Function Statelessness
 - **Issue**: Vercel serverless functions are ephemeral. In-memory trace stores disappear across invocations and cold starts.
 - **Fix**: Integrated `@vercel/blob` storage via `BLOB_READ_WRITE_TOKEN`. On Vercel, every trace is persisted as a JSON blob under `traces/<traceId>.json` and hydrated across cold starts.
+
+---
+
+### 🔄 Observability Trace Retention & Durability Engine
+
+Previously, hitting **Refresh** on the Observability tab or reloading the page could clear earlier traces due to serverless cold starts or empty server filter responses. This has been completely solved with a multi-layered retention engine:
+
+1. **Intelligent Trace Merging (`mergeTraces`)**:
+   Incoming traces from the server are merged with existing local traces, deduplicating on `traceId`. If the backend returns fewer traces or is cold-starting, earlier traces are **never discarded**.
+2. **Persistent Browser Cache (`localStorage`)**:
+   All traces are automatically stored in browser local storage (`grc_observability_traces_cache_v2`). Navigating away, switching tabs, or refreshing the window preserves the full historical flight log.
+3. **Immediate Client-Side Trace Capture**:
+   Both live agent runs (`runLiveAgent`) and client simulations (`runLocalAgentSimulation`) capture and write execution traces directly into the observability store upon completion, ensuring zero drop-offs.
+4. **Non-Destructive Instance Filtering**:
+   If an instance filter has zero traces, the engine gracefully falls back to the full trace ring buffer instead of blanking out the view.
+
+---
+
+### 🔬 The 3-Box Step Lifecycle Architecture (Input ➔ Processing ➔ Output)
+
+Every step an agent takes is now rendered as a numbered **Step Lifecycle Card** featuring 3 distinct, dedicated analytical boxes:
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  STEP 1: [CATEGORY] Step Title                                                    [STATUS]  [DURATION] │
+├───────────────────────────────────┬───────────────────────────────────┬────────────────────────────────┤
+│  📥 Step Input                    │  ⚙️ Processing & Reasoning         │  📤 Step Output & Decision     │
+│  - Target Table / Entity Record   │  - Operational logic & rules      │  - Records retrieved           │
+│  - Foreign Keys & ID filters      │  - Model invoked & tool turns     │  - Effectiveness ratings       │
+│  - Metaprompts & Raw Evidence     │  - Reasoning tokens & latency     │  - AI recommendations & gaps   │
+│  [View Full Input Payload]        │  [View Reasoning Details]         │  [View Output Payload]         │
+└───────────────────────────────────┴───────────────────────────────────┴────────────────────────────────┘
+```
+
+#### Step Category Breakdown:
+
+| Step Category | 📥 Input | ⚙️ Processing & Reasoning | 📤 Output & Decision |
+| :--- | :--- | :--- | :--- |
+| **🔍 DB Query** (`platform.query`) | Target table/object (`sn_risk_risk`, `grc__Control__c`), sys_id, and query filter parameters. | Platform adapter execution via ServiceNow Table REST API or Salesforce SOQL, foreign key parsing, and latency tracking. | Number of records retrieved, field mappings, and profile status. |
+| **🧠 LLM Reasoning** (`llm.tool_loop` / `llm.generate`) | System instruction metaprompt, evidence payloads, threat surface descriptions, and prompt character count. | Multi-turn reasoning loop with Google Gemini (turns taken, tools invoked like `get_control_details`, token counts). | Assigned control ratings (`Satisfactory`, `Weak`), gap identification, and remediation recommendations. |
+| **🛡️ Dual-Model Verify** (`verification.dual_model`) | Primary model's proposed recommendations and raw evidence context passed to reviewer with **zero shared context**. | Adversarial verification review executed by `DeepInfra / Qwen-2.5-72B-Instruct` testing for hallucinations and logical consistency. | Consensus verdict (**`VERIFIED`** or **`FLAGGED`**), percentage confidence score (e.g., `98%`), and reviewer rationale. |
+| **💾 DB Write-Back** (`platform.update`) | Verified ratings, AI recommendations, and formatted HTML audit card payload. | Two-attempt verified write executed with 5-minute deduplication check to eliminate duplicate audit entries. | Database confirmation (HTTP 200/201), target table updated, and compliance audit trail logged. |
+| **🔧 Self-Healing** (`selfHeal`) | Target write payload with unsupported or drifted field names. | Automatic polymorphic field sniffing, removal of unmapped custom columns, and payload repackaging. | Successful fallback write without blocking agent workflow. |
+
+---
+
+### 🧪 Step-by-Step Execution Walkthrough for Data Scientists
+
+To inspect what an agent is doing at every stage of execution, open any trace card in the **AI Observability** dashboard. Here is how a representative 4-step run unfolds:
+
+#### Step 1: Database Ingestion (`platform.query`)
+- **📥 Input Box**: Displays the target object or table (e.g., `sn_risk_risk` or `grc__Control__c`), the unique identifier (`sys_id: 84a92c...`), and the query parameters (`limit: 25, status: active`).
+- **⚙️ Processing Box**: Shows the adapter query execution against ServiceNow Table REST API or Salesforce SOQL. Reports query execution duration (e.g., `182ms`) and schema normalization into canonical `RiskRecord` or `ControlRecord` structures.
+- **📤 Output Box**: Displays the number of retrieved records (e.g., `Found 8 candidate controls matching taxonomy 'Access Control & Cryptography'`) and metadata attributes extracted.
+
+#### Step 2: Multi-Turn Cognitive Reasoning (`llm.tool_loop`)
+- **📥 Input Box**: Shows the full prompt payload sent to Gemini: system instructions, scoring rubrics, target risk statement, and serialized candidate controls. Displays character count (e.g., `Prompt: 4,820 chars`).
+- **⚙️ Processing Box**: Displays the reasoning engine execution:
+  - Model: `gemini-2.5-flash` or `gemini-3.0-flash-preview`
+  - Turns: Iterative tool calls made by the agent (e.g., `Turn 1: call get_control_details(sys_id) ➔ Turn 2: evaluate gap ➔ Turn 3: synthesize mapping`)
+  - Tokens: `4,820 input tokens | 640 output tokens`
+- **📤 Output Box**: Displays the structured reasoning synthesis:
+  - Selected mappings with confidence scores (e.g., `Control CTRL-0084: 94% relevance`)
+  - Identified residual risk gaps (e.g., `Missing automated key rotation control`)
+  - Justification narrative for compliance audit logs
+
+#### Step 3: Dual-Model Verification Review (`verification.dual_model`)
+- **📥 Input Box**: Shows the decoupled review prompt passed to the independent verifier (`DeepInfra / Qwen-2.5-72B-Instruct`). Contains only the proposed recommendation and objective evidence context, ensuring zero cognitive bias.
+- **⚙️ Processing Box**: The reviewer verifies factual consistency, cross-references control statements against statutory frameworks, and checks for hallucinated citations. Reports inference duration (e.g., `840ms`).
+- **📤 Output Box**: The consensus outcome:
+  - Verdict: **`VERIFIED`** or **`FLAGGED`**
+  - Confidence: `98% alignment`
+  - Reviewer Commentary: `"Control objective explicitly mitigates identified risk scenario without logic drift."`
+
+#### Step 4: Platform Update & Audit Card Generation (`platform.update`)
+- **📥 Input Box**: The payload to be persisted back into the source system, including the formatted HTML audit trail card (`u_ema_audit_trail`), effectiveness ratings, and timestamped sign-offs.
+- **⚙️ Processing Box**: Two-attempt write execution with foreign key resolution and a 5-minute deduplication window to guarantee idempotency.
+- **📤 Output Box**: Confirmation status (`HTTP 200 OK`), record updated in source instance (`sys_id confirmed`), and audit card preview.
+
+---
+
+### ⏱️ Latency Waterfall & Token Cost Economics
+
+Each trace card includes an interactive **visual waterfall bar** and token consumption calculator:
+
+- **Waterfall Segments**:
+  - 🔵 **Blue Segment**: Database Queries (`DB ms` and percentage of total run time)
+  - 🟣 **Purple Segment**: LLM Reasoning & Tool Calls (`LLM ms`)
+  - 🟢 **Green Segment**: Writes & Dual-Model Verification (`Write ms`)
+- **Token Usage & Cost Estimator**:
+  - Displays total token usage across all turns (Prompt Chars + Completion Tokens).
+  - Calculates estimated inference cost dynamically ($0.0000003 per token).
+  - Quick-reference pills for Agent Type, Platform, Instance, and Dual-Model status.
+
+---
+
+### 📥 Trace Exporting & Interactive Controls
+
+For Data Scientists and ML Researchers conducting offline statistical analysis or running Jupyter evaluation notebooks:
+
+- **📥 Export JSON**: Downloads the complete flight recorder history as a timestamped `grc-observability-traces-<timestamp>.json` file.
+- **Agent Filter Dropdown**: Quickly filter the dashboard to isolate specific agents (`Risk-Control Mapping`, `Control Effectiveness`, `Inherent Assessment`, `LRR Obligation`, etc.).
+- **Errors/Fallbacks Only**: Toggle to surface only runs where model fallbacks or query errors occurred.
+- **🗑️ Clear History**: Reset local trace history with a safety confirmation prompt.
+
+---
 
 ### Spans, Traces, and Metric Payloads
 
