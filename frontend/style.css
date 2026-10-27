@@ -897,6 +897,135 @@ pre {
 }
 .obs-filter-select option { background: #18181b; color: #fff; }
 
+/* ============================================================================
+   Agent Step Lifecycle: Step-by-Step Input -> Processing -> Output Architecture
+   ============================================================================ */
+.obs-step-card {
+  margin-bottom: 0.9rem;
+  background: rgba(15, 23, 42, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+
+.obs-step-card:hover {
+  border-color: rgba(99, 102, 241, 0.35);
+}
+
+.obs-step-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.65rem 0.9rem;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.obs-step-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.obs-step-num {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+  border-radius: 20px;
+  background: rgba(99, 102, 241, 0.2);
+  color: #a5b4fc;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  white-space: nowrap;
+}
+
+.obs-step-name {
+  font-weight: 600;
+  color: #f8fafc;
+  font-size: 0.85rem;
+}
+
+.obs-step-body {
+  padding: 0.85rem 0.9rem;
+}
+
+/* 3-Part Lifecycle Grid: Input -> Processing -> Output */
+.obs-lifecycle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 900px) {
+  .obs-lifecycle-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.obs-lifecycle-box {
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 10px;
+  padding: 0.7rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.obs-lifecycle-box.input {
+  border-top: 3px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.03);
+}
+
+.obs-lifecycle-box.processing {
+  border-top: 3px solid #a855f7;
+  background: rgba(168, 85, 247, 0.03);
+}
+
+.obs-lifecycle-box.output {
+  border-top: 3px solid #34d399;
+  background: rgba(52, 211, 153, 0.03);
+}
+
+.obs-lifecycle-heading {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.45rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.obs-lifecycle-box.input .obs-lifecycle-heading { color: #38bdf8; }
+.obs-lifecycle-box.processing .obs-lifecycle-heading { color: #c084fc; }
+.obs-lifecycle-box.output .obs-lifecycle-heading { color: #34d399; }
+
+.obs-lifecycle-text {
+  font-size: 0.76rem;
+  color: rgba(255, 255, 255, 0.85);
+  line-height: 1.45;
+  flex: 1;
+}
+
+.obs-lifecycle-pre {
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.7rem;
+  color: #e2e8f0;
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: 0.4rem;
+}
+
+
 
 .onboard-live-card input[type="text"] {
   width: 100%;
