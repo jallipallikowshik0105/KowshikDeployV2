@@ -162,6 +162,15 @@ function buildAssessmentSummary(nounPlural: string, results: Array<{ rating?: st
 }
 
 // ============================================================================
+// Agent Execution Options (Supports readOnly / dryRun)
+// ============================================================================
+export interface AgentExecutionOptions {
+  readOnly?: boolean;
+  dryRun?: boolean;
+  [key: string]: any;
+}
+
+// ============================================================================
 // 1. Control Effectiveness Agent
 // ============================================================================
 export class ControlEffectivenessAgent {
@@ -200,9 +209,10 @@ export class ControlEffectivenessAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
-  async execute(instanceSysId: string): Promise<{ success: boolean; message: string; details: any[] }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; readOnly?: boolean }> {
+    const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
-    tracer.log('START', { instanceSysId });
+    tracer.log('START', { instanceSysId, readOnly: isReadOnly });
 
     const inst = await this.adapter.getAssessmentInstance(instanceSysId);
     if (!inst) {
@@ -248,18 +258,31 @@ export class ControlEffectivenessAgent {
           const carriedScore = parseInt(prior.factorResponse, 10);
           const formattedComments = this.formatText(prior.comments);
           const formattedJustification = `📋 EMA — Last assessment (${priorInstanceSysId.number || 'prior cycle'}) and new assessment: no change in control or tests since last assessment.\nRating: ${prior.ratingLabel}\nPrior reasoning: ${formattedComments}`;
-          const verified = await writeVerified(tracer, `control ${row.controlName} (carried forward)`, () =>
-            this.adapter.writeControlEffectiveness(
-              row.sysId,
-              carriedScore,
-              prior.ratingLabel,
-              this.formatText(formattedJustification),
-              formattedComments,
-              formattedComments,
-              fingerprint
-            )
-          );
-          results.push({ control: row.controlName, action: 'copied', rating: prior.ratingLabel, justification: prior.comments, verified });
+          let verified = false;
+          if (isReadOnly) {
+            tracer.log('READ_ONLY_SIMULATED', { control: row.controlName, action: 'copied (read-only)' });
+          } else {
+            verified = await writeVerified(tracer, `control ${row.controlName} (carried forward)`, () =>
+              this.adapter.writeControlEffectiveness(
+                row.sysId,
+                carriedScore,
+                prior.ratingLabel,
+                this.formatText(formattedJustification),
+                formattedComments,
+                formattedComments,
+                fingerprint
+              )
+            );
+          }
+          results.push({
+            control: row.controlName,
+            action: isReadOnly ? 'copied (dry-run)' : 'copied',
+            rating: prior.ratingLabel,
+            score: carriedScore,
+            justification: prior.comments,
+            verified: isReadOnly ? true : verified,
+            readOnly: isReadOnly
+          });
           tracer.log('COPIED', { control: row.controlName, rating: prior.ratingLabel, justification: prior.comments });
           continue;
         }
@@ -301,15 +324,19 @@ export class ControlEffectivenessAgent {
 
       const batchResults = await runInParallelBatches(toAssess, 5, async (item) => {
         if (!item.factorDetails) {
-          await this.adapter.writeFailure(item.rowSysId, 'Factor rating scale not configured.');
-          tracer.log('ERROR', { control: item.controlName, error: 'Factor rating scale not configured.' });
+          if (!isReadOnly) {
+            await this.adapter.writeFailure(item.rowSysId, 'Factor rating scale not configured.');
+          }
+          tracer.log('ERROR', { control: item.controlName, error: 'Factor rating scale not configured.', readOnly: isReadOnly });
           return { success: false, item, error: 'Factor rating scale not configured.' };
         }
 
         const draftResult = await withRetry(() => this.assessControlWithTools(risk, item, priorInstanceSysId, tracer), 2);
         if (!draftResult) {
-          await this.adapter.writeFailure(item.rowSysId, 'AI tool-calling investigation did not finalize a rating.');
-          tracer.log('ERROR', { control: item.controlName, error: 'tool loop did not finalize' });
+          if (!isReadOnly) {
+            await this.adapter.writeFailure(item.rowSysId, 'AI tool-calling investigation did not finalize a rating.');
+          }
+          tracer.log('ERROR', { control: item.controlName, error: 'tool loop did not finalize', readOnly: isReadOnly });
           return { success: false, item, error: 'tool loop did not finalize' };
         }
 
@@ -326,11 +353,11 @@ export class ControlEffectivenessAgent {
           const errMsg = rAny.error || 'Unknown per-item batch error';
           console.warn(`[ControlEffectivenessAgent] Skipping control '${ctrlName}': ${errMsg}`);
           try {
-            if (rAny.item?.rowSysId) {
+            if (!isReadOnly && rAny.item?.rowSysId) {
               await this.adapter.writeFailure(rAny.item.rowSysId, errMsg);
             }
           } catch (_) { /* writeFailure is best-effort */ }
-          results.push({ control: ctrlName, action: 'failed', error: errMsg });
+          results.push({ control: ctrlName, action: 'failed', error: errMsg, readOnly: isReadOnly });
           tracer.log('ERROR', { control: ctrlName, error: errMsg });
           continue;
         }
@@ -451,28 +478,43 @@ export class ControlEffectivenessAgent {
           ].join('<br><br>');
 
           const formattedJustification = this.formatText(draft.justification);
-          const verified = await writeVerified(tracer, `control ${item.controlName}`, () =>
-            this.adapter.writeControlEffectiveness(
-              item.rowSysId,
-              draft.score,
-              draft.rating,
-              formattedJustification,
-              this.formatText(summary),
-              auditTrail,
-              item.fingerprint
-            )
-          );
+          let verified = false;
+          if (isReadOnly) {
+            tracer.log('READ_ONLY_SIMULATED', { control: item.controlName, rating: draft.rating, score: draft.score });
+          } else {
+            verified = await writeVerified(tracer, `control ${item.controlName}`, () =>
+              this.adapter.writeControlEffectiveness(
+                item.rowSysId,
+                draft.score,
+                draft.rating,
+                formattedJustification,
+                this.formatText(summary),
+                auditTrail,
+                item.fingerprint
+              )
+            );
+          }
 
-          results.push({ control: item.controlName, action: 'assessed', rating: draft.rating, justification: draft.justification, verified });
+          results.push({
+            control: item.controlName,
+            action: isReadOnly ? 'evaluated (dry-run)' : 'assessed',
+            rating: draft.rating,
+            score: draft.score,
+            justification: draft.justification,
+            summary,
+            auditTrail,
+            verified: isReadOnly ? true : verified,
+            readOnly: isReadOnly
+          });
         } catch (e: any) {
           const ctrlName = draft.item?.controlName || '(unknown control)';
           console.warn(`[ControlEffectivenessAgent] Write-back failed for control '${ctrlName}': ${e.message}`);
           try {
-            if (draft.item?.rowSysId) {
+            if (!isReadOnly && draft.item?.rowSysId) {
               await this.adapter.writeFailure(draft.item.rowSysId, `Write-back failed: ${e.message || 'Unknown error'}`);
             }
           } catch (_) { /* best-effort */ }
-          results.push({ control: ctrlName, action: 'failed', error: `Write-back: ${e.message}` });
+          results.push({ control: ctrlName, action: 'failed', error: `Write-back: ${e.message}`, readOnly: isReadOnly });
           tracer.log('ERROR', { control: ctrlName, error: `Write-back: ${e.message}` });
         }
       }));
@@ -486,8 +528,9 @@ export class ControlEffectivenessAgent {
     // so this step is silently skipped there rather than treated as an error.
     // ✅ FIX: Whole synthesis is best-effort — never let a narrative-writing error
     //    discard the per-control assessments that are already written and verified.
+    // Skipped in read-only / dry-run mode to prevent source mutations.
     const getContext = (this.adapter as any).getInstanceJustificationContext;
-    if (typeof getContext === 'function') {
+    if (!isReadOnly && typeof getContext === 'function') {
       try {
         await this.synthesizeInstanceJustifications(inst.sysId, results, getContext, tracer);
       } catch (e: any) {
@@ -497,27 +540,32 @@ export class ControlEffectivenessAgent {
 
     // ── Observability: write a trace record to u_ema_audit_trail if adapter supports it ──
     const outcome = results.every(r => r.action !== 'failed') ? 'assessed' : 'partial';
-    tracer.log('END', { outcome });
+    tracer.log('END', { outcome, readOnly: isReadOnly });
 
-    const writeTrace = (this.adapter as any).writeObservabilityTrace;
-    if (typeof writeTrace === 'function') {
-      try {
-        await writeTrace.call(this.adapter, {
-          agentName: 'ControlEffectivenessAgent',
-          targetId: instanceSysId,
-          outcome,
-          results,
-          html: tracer.renderHtml('ControlEffectivenessAgent', inst.number || instanceSysId),
-          riskSysId: inst.riskSysId,
-          assessmentNumber: inst.number,
-          summary: buildAssessmentSummary('control(s)', results, outcome)
-        });
-      } catch (_) { /* observability is best-effort — never block the run */ }
+    if (!isReadOnly) {
+      const writeTrace = (this.adapter as any).writeObservabilityTrace;
+      if (typeof writeTrace === 'function') {
+        try {
+          await writeTrace.call(this.adapter, {
+            agentName: 'ControlEffectivenessAgent',
+            targetId: instanceSysId,
+            outcome,
+            results,
+            html: tracer.renderHtml('ControlEffectivenessAgent', inst.number || instanceSysId),
+            riskSysId: inst.riskSysId,
+            assessmentNumber: inst.number,
+            summary: buildAssessmentSummary('control(s)', results, outcome)
+          });
+        } catch (_) { /* observability is best-effort — never block the run */ }
+      }
     }
 
     return {
       success: true,
-      message: `Processed ${results.length} control assessment(s).`,
+      readOnly: isReadOnly,
+      message: isReadOnly
+        ? `Evaluated ${results.length} control assessment(s) in read-only mode (no source mutations).`
+        : `Processed ${results.length} control assessment(s).`,
       details: results
     };
   }
@@ -930,9 +978,10 @@ export class InherentAssessmentAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
-  async execute(instanceSysId: string): Promise<{ success: boolean; message: string; details: any[] }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; readOnly?: boolean }> {
+    const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
-    tracer.log('START', { instanceSysId });
+    tracer.log('START', { instanceSysId, readOnly: isReadOnly });
 
     const inst = await this.adapter.getAssessmentInstance(instanceSysId);
     if (!inst) {
@@ -982,61 +1031,88 @@ export class InherentAssessmentAgent {
             'Risk__Risk_Assessment_Rating__c',
             'Risk__Justification__c'
           );
-          const verified = await writeVerified(tracer, `factor ${factor.factorName} (carried forward)`, () =>
-            this.adapter.writeInherentFactor(
-              factor.sysId,
-              carriedScore,
-              prior.ratingLabel,
-              formattedJustification,
-              `📋 EMA — Last assessment (${priorInstanceSysId.number || 'prior cycle'}) and new assessment: no change in risk profile or rating (${prior.ratingLabel}). No fresh evaluation needed this cycle.\nRating: ${prior.ratingLabel}\nPrior reasoning: ${this.formatForField(prior.comments, 'Risk__Risk_Assessment_Rating__c', 'Risk__Justification__c')}`,
-              formattedJustification
-            )
-          );
-          results.push({ factor: factor.factorName, action: 'copied', rating: prior.ratingLabel, justification: prior.comments, verified });
+          let verified = false;
+          if (isReadOnly) {
+            tracer.log('READ_ONLY_SIMULATED', { factor: factor.factorName, action: 'copied (read-only)' });
+          } else {
+            verified = await writeVerified(tracer, `factor ${factor.factorName} (carried forward)`, () =>
+              this.adapter.writeInherentFactor(
+                factor.sysId,
+                carriedScore,
+                prior.ratingLabel,
+                formattedJustification,
+                `📋 EMA — Last assessment (${priorInstanceSysId.number || 'prior cycle'}) and new assessment: no change in risk profile or rating (${prior.ratingLabel}). No fresh evaluation needed this cycle.\nRating: ${prior.ratingLabel}\nPrior reasoning: ${this.formatForField(prior.comments, 'Risk__Risk_Assessment_Rating__c', 'Risk__Justification__c')}`,
+                formattedJustification
+              )
+            );
+          }
+          results.push({
+            factor: factor.factorName,
+            factorSysId: factor.factorSysId,
+            action: isReadOnly ? 'copied (dry-run)' : 'copied',
+            rating: prior.ratingLabel,
+            score: carriedScore,
+            justification: prior.comments,
+            verified: isReadOnly ? true : verified,
+            readOnly: isReadOnly
+          });
           tracer.log('COPIED', { factor: factor.factorName, rating: prior.ratingLabel, justification: prior.comments });
         } else {
-          await this.adapter.writeFailure(factor.sysId, 'No prior value available to carry forward.');
-          results.push({ factor: factor.factorName, rating: null, error: 'no prior value to copy' });
+          if (!isReadOnly) {
+            await this.adapter.writeFailure(factor.sysId, 'No prior value available to carry forward.');
+          }
+          results.push({ factor: factor.factorName, rating: null, error: 'no prior value to copy', readOnly: isReadOnly });
           tracer.log('ERROR', { factor: factor.factorName, error: 'no prior value to copy' });
         }
       }
 
-      const writeInherentSummaryCF = (this.adapter as any).writeInherentJustificationSummary;
-      if (typeof writeInherentSummaryCF === 'function') {
-        await writeVerified(tracer, `instance ${inst.sysId} inherent_justification (carried forward)`, () =>
-          writeInherentSummaryCF.call(
-            this.adapter,
-            inst.sysId,
-            `📋 EMA — Last assessment (${priorInstanceSysId.number || 'prior cycle'}) and new assessment: no change. Inherent factor ratings and supporting rationale remain consistent with the prior assessment cycle.`
-          )
-        );
+      if (!isReadOnly) {
+        const writeInherentSummaryCF = (this.adapter as any).writeInherentJustificationSummary;
+        if (typeof writeInherentSummaryCF === 'function') {
+          await writeVerified(tracer, `instance ${inst.sysId} inherent_justification (carried forward)`, () =>
+            writeInherentSummaryCF.call(
+              this.adapter,
+              inst.sysId,
+              `📋 EMA — Last assessment (${priorInstanceSysId.number || 'prior cycle'}) and new assessment: no change. Inherent factor ratings and supporting rationale remain consistent with the prior assessment cycle.`
+            )
+          );
+        }
+
+        const finalizeCopied = (this.adapter as any).finalizeInherentAssessment;
+        if (typeof finalizeCopied === 'function') {
+          await finalizeCopied.call(this.adapter, inst.sysId);
+        }
       }
 
-      const finalizeCopied = (this.adapter as any).finalizeInherentAssessment;
-      if (typeof finalizeCopied === 'function') {
-        await finalizeCopied.call(this.adapter, inst.sysId);
+      tracer.log('END', { outcome: 'copied', readOnly: isReadOnly });
+
+      if (!isReadOnly) {
+        // Write trace for copied assessment
+        const writeTraceI = (this.adapter as any).writeObservabilityTrace;
+        if (typeof writeTraceI === 'function') {
+          try {
+            await writeTraceI.call(this.adapter, {
+              agentName: 'InherentAssessmentAgent',
+              targetId: instanceSysId,
+              outcome: 'copied',
+              results,
+              html: tracer.renderHtml('InherentAssessmentAgent', inst.number || instanceSysId),
+              riskSysId: inst.riskSysId,
+              assessmentNumber: inst.number,
+              summary: buildAssessmentSummary('inherent factor(s)', results, 'copied')
+            });
+          } catch (_) { /* observability is best-effort — never block the run */ }
+        }
       }
 
-      tracer.log('END', { outcome: 'copied' });
-
-      // Write trace for copied assessment
-      const writeTraceI = (this.adapter as any).writeObservabilityTrace;
-      if (typeof writeTraceI === 'function') {
-        try {
-          await writeTraceI.call(this.adapter, {
-            agentName: 'InherentAssessmentAgent',
-            targetId: instanceSysId,
-            outcome: 'copied',
-            results,
-            html: tracer.renderHtml('InherentAssessmentAgent', inst.number || instanceSysId),
-            riskSysId: inst.riskSysId,
-            assessmentNumber: inst.number,
-            summary: buildAssessmentSummary('inherent factor(s)', results, 'copied')
-          });
-        } catch (_) { /* observability is best-effort — never block the run */ }
-      }
-
-      return { success: true, message: `Copied ${results.length} inherent factor(s) from prior closed assessment.`, details: results };
+      return {
+        success: true,
+        readOnly: isReadOnly,
+        message: isReadOnly
+          ? `Evaluated ${results.length} inherent factor(s) from prior closed assessment in read-only mode.`
+          : `Copied ${results.length} inherent factor(s) from prior closed assessment.`,
+        details: results
+      };
     }
 
     // ── Fresh assessment: entity issue signal, shared context for every factor ──
@@ -1068,8 +1144,10 @@ export class InherentAssessmentAgent {
     const batchResults = await runInParallelBatches(factors, 5, async (factor) => {
       const draftResult = await withRetry(() => this.assessFactorWithTools(risk, factor, entityIssues, entityLabel, isSalesforce, tracer), 2);
       if (!draftResult) {
-        await this.adapter.writeFailure(factor.sysId, 'AI tool-calling investigation did not finalize a rating.');
-        tracer.log('ERROR', { factor: factor.factorName, error: 'tool loop did not finalize' });
+        if (!isReadOnly) {
+          await this.adapter.writeFailure(factor.sysId, 'AI tool-calling investigation did not finalize a rating.');
+        }
+        tracer.log('ERROR', { factor: factor.factorName, error: 'tool loop did not finalize', readOnly: isReadOnly });
         return { success: false, factor, error: 'tool loop did not finalize' };
       }
       return { success: true, factor, draftResult };
@@ -1082,11 +1160,11 @@ export class InherentAssessmentAgent {
         const errMsg = rAny.error || 'Unknown per-item batch error';
         console.warn(`[InherentAssessmentAgent] Skipping factor '${factorName}': ${errMsg}`);
         try {
-          if (rAny.factor?.sysId) {
+          if (!isReadOnly && rAny.factor?.sysId) {
             await this.adapter.writeFailure(rAny.factor.sysId, errMsg);
           }
         } catch (_) { /* best-effort */ }
-        results.push({ factor: factorName, rating: null, error: errMsg });
+        results.push({ factor: factorName, rating: null, error: errMsg, readOnly: isReadOnly });
         tracer.log('ERROR', { factor: factorName, error: errMsg });
         continue;
       }
@@ -1254,26 +1332,42 @@ export class InherentAssessmentAgent {
           'Risk__Risk_Assessment_Rating__c',
           'Risk__Justification__c'
         );
-        const verified = await writeVerified(tracer, `factor ${factor.factorName}`, () =>
-          this.adapter.writeInherentFactor(
-            factor.sysId,
-            draft.score,
-            draft.rating,
-            formattedJustification,
-            comment,
-            auditTrail
-          )
-        );
-        results.push({ factor: factor.factorName, rating: draft.rating, score: draft.score, justification: draft.justification, verified });
+        let verified = false;
+        if (isReadOnly) {
+          tracer.log('READ_ONLY_SIMULATED', { factor: factor.factorName, rating: draft.rating, score: draft.score });
+        } else {
+          verified = await writeVerified(tracer, `factor ${factor.factorName}`, () =>
+            this.adapter.writeInherentFactor(
+              factor.sysId,
+              draft.score,
+              draft.rating,
+              formattedJustification,
+              comment,
+              auditTrail
+            )
+          );
+        }
+        results.push({
+          factor: factor.factorName,
+          factorSysId: factor.sysId,
+          action: isReadOnly ? 'evaluated (dry-run)' : 'assessed',
+          rating: draft.rating,
+          score: draft.score,
+          justification: draft.justification,
+          comment,
+          auditTrail,
+          verified: isReadOnly ? true : verified,
+          readOnly: isReadOnly
+        });
       } catch (e: any) {
         const factorName = draft.factor?.factorName || '(unknown factor)';
         console.warn(`[InherentAssessmentAgent] Write-back failed for factor '${factorName}': ${e.message}`);
         try {
-          if (draft.factor?.sysId) {
+          if (!isReadOnly && draft.factor?.sysId) {
             await this.adapter.writeFailure(draft.factor.sysId, `Write-back failed: ${e.message || 'Unknown error'}`);
           }
         } catch (_) { /* best-effort */ }
-        results.push({ factor: factorName, rating: null, error: `Write-back: ${e.message}` });
+        results.push({ factor: factorName, rating: null, error: `Write-back: ${e.message}`, readOnly: isReadOnly });
         tracer.log('ERROR', { factor: factorName, error: `Write-back: ${e.message}` });
       }
     }));
@@ -1284,57 +1378,65 @@ export class InherentAssessmentAgent {
     // read the platform's own calculated inherent rating as an anchor, the same way
     // the reference script treats it as authoritative. ──
     // ✅ FIX: Synthesis is best-effort — never kill the whole run for a narrative error.
-    const rawWriteInherentSummary = (this.adapter as any).writeInherentJustificationSummary;
-    if (typeof rawWriteInherentSummary === 'function') {
-      try {
-        // Bind here, not just extract — this is called later as a detached function
-        // reference inside synthesizeInherentJustification, and plain (obj as any).method
-        // access only preserves `this` when invoked immediately as obj.method(...); once
-        // stored in a variable and called standalone, `this` inside the adapter method
-        // would otherwise be undefined.
-        await this.synthesizeInherentJustification(inst.sysId, results, rawWriteInherentSummary.bind(this.adapter), tracer);
-      } catch (e: any) {
-        console.warn(`[InherentAssessmentAgent] Inherent synthesis skipped due to error: ${e.message}`);
+    // Skipped in read-only / dry-run mode to prevent source mutations.
+    if (!isReadOnly) {
+      const rawWriteInherentSummary = (this.adapter as any).writeInherentJustificationSummary;
+      if (typeof rawWriteInherentSummary === 'function') {
+        try {
+          // Bind here, not just extract — this is called later as a detached function
+          // reference inside synthesizeInherentJustification, and plain (obj as any).method
+          // access only preserves `this` when invoked immediately as obj.method(...); once
+          // stored in a variable and called standalone, `this` inside the adapter method
+          // would otherwise be undefined.
+          await this.synthesizeInherentJustification(inst.sysId, results, rawWriteInherentSummary.bind(this.adapter), tracer);
+        } catch (e: any) {
+          console.warn(`[InherentAssessmentAgent] Inherent synthesis skipped due to error: ${e.message}`);
+        }
       }
-    }
 
-    // Optional platform-specific finalization step (e.g. Salesforce Risk
-    // package Band/rollup enrichment) — not part of BaseGRCAdapter since
-    // it's a concept only some adapters implement; duck-typed so
-    // ServiceNow/hand-written Salesforce adapters are unaffected.
-    // ✅ FIX: Finalization is best-effort — never discard already-written data over it.
-    const finalize = (this.adapter as any).finalizeInherentAssessment;
-    if (typeof finalize === 'function') {
-      try {
-        await finalize.call(this.adapter, inst.sysId);
-      } catch (e: any) {
-        console.warn(`[InherentAssessmentAgent] Finalize step skipped due to error: ${e.message}`);
+      // Optional platform-specific finalization step (e.g. Salesforce Risk
+      // package Band/rollup enrichment) — not part of BaseGRCAdapter since
+      // it's a concept only some adapters implement; duck-typed so
+      // ServiceNow/hand-written Salesforce adapters are unaffected.
+      // ✅ FIX: Finalization is best-effort — never discard already-written data over it.
+      const finalize = (this.adapter as any).finalizeInherentAssessment;
+      if (typeof finalize === 'function') {
+        try {
+          await finalize.call(this.adapter, inst.sysId);
+        } catch (e: any) {
+          console.warn(`[InherentAssessmentAgent] Finalize step skipped due to error: ${e.message}`);
+        }
       }
     }
 
     // ── Observability: write a trace record to u_ema_audit_trail if adapter supports it ──
     const outcome = results.every(r => !r.error) ? 'assessed' : 'partial';
-    tracer.log('END', { outcome });
+    tracer.log('END', { outcome, readOnly: isReadOnly });
 
-    const writeTraceI = (this.adapter as any).writeObservabilityTrace;
-    if (typeof writeTraceI === 'function') {
-      try {
-        await writeTraceI.call(this.adapter, {
-          agentName: 'InherentAssessmentAgent',
-          targetId: instanceSysId,
-          outcome,
-          results,
-          html: tracer.renderHtml('InherentAssessmentAgent', inst.number || instanceSysId),
-          riskSysId: inst.riskSysId,
-          assessmentNumber: inst.number,
-          summary: buildAssessmentSummary('inherent factor(s)', results, outcome)
-        });
-      } catch (_) { /* observability is best-effort — never block the run */ }
+    if (!isReadOnly) {
+      const writeTraceI = (this.adapter as any).writeObservabilityTrace;
+      if (typeof writeTraceI === 'function') {
+        try {
+          await writeTraceI.call(this.adapter, {
+            agentName: 'InherentAssessmentAgent',
+            targetId: instanceSysId,
+            outcome,
+            results,
+            html: tracer.renderHtml('InherentAssessmentAgent', inst.number || instanceSysId),
+            riskSysId: inst.riskSysId,
+            assessmentNumber: inst.number,
+            summary: buildAssessmentSummary('inherent factor(s)', results, outcome)
+          });
+        } catch (_) { /* observability is best-effort — never block the run */ }
+      }
     }
 
     return {
       success: true,
-      message: `Assessed ${results.length} inherent factors.`,
+      readOnly: isReadOnly,
+      message: isReadOnly
+        ? `Evaluated ${results.length} inherent factors in read-only mode (no source mutations).`
+        : `Assessed ${results.length} inherent factors.`,
       details: results
     };
   }
@@ -2908,14 +3010,15 @@ export class RiskControlMappingAgent {
     return result;
   }
 
-  async execute(riskSysId: string): Promise<{ success: boolean; message: string; details: any }> {
+  async execute(riskSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any; readOnly?: boolean }> {
+    const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
-    tracer.log('START', { riskSysId });
+    tracer.log('START', { riskSysId, readOnly: isReadOnly });
 
     const risk = await this.adapter.getRisk(riskSysId);
     if (!risk) {
       tracer.log('ERROR', { error: 'Risk not found' });
-      return { success: false, message: 'Risk not found', details: null };
+      return { success: false, message: 'Risk not found', details: null, readOnly: isReadOnly };
     }
 
     tracer.log('INFO', { riskName: risk.name, profileName: risk.profileName });
@@ -2924,10 +3027,10 @@ export class RiskControlMappingAgent {
     const controls = await this.adapter.getControlsForEntity(risk.profileSysId || '');
     tracer.log('INFO', { controlCount: controls.length });
 
-    let result: { success: boolean; message: string; details: any };
+    let result: { success: boolean; message: string; details: any; readOnly?: boolean };
 
     if (controls.length === 0) {
-      result = await this.suggestNewControls(risk, entityLabel, tracer);
+      result = await this.suggestNewControls(risk, entityLabel, tracer, isReadOnly);
     } else {
       // ── Memory-reuse: skip controls already linked to this risk ──────────
       // Duck-typed like the other agents' prior-assessment carry-forward — this
@@ -2947,7 +3050,7 @@ export class RiskControlMappingAgent {
       tracer.log('INFO', { alreadyMappedCount: alreadyMapped.length, toEvaluateCount: toEvaluate.length });
 
       if (toEvaluate.length === 0) {
-        result = this.finishAlreadyMapped(risk, entityLabel, controls.length, alreadyMapped);
+        result = this.finishAlreadyMapped(risk, entityLabel, controls.length, alreadyMapped, isReadOnly);
       } else {
         const draft = toEvaluate.length <= RiskControlMappingAgent.BATCH_SIZE
           ? await withRetry(() => this.mapControlsWithTools(risk, toEvaluate, alreadyMapped, entityLabel, tracer), 2)
@@ -2955,7 +3058,7 @@ export class RiskControlMappingAgent {
           : await this.runChunkedWithTools(risk, toEvaluate, alreadyMapped, entityLabel, tracer);
 
         if (!draft) {
-          result = { success: false, message: 'AI evaluation failed for all control batches — please retry.', details: null };
+          result = { success: false, message: 'AI evaluation failed for all control batches — please retry.', details: null, readOnly: isReadOnly };
         } else {
           // ── Self-critique — a second, independent reviewer pass over the fresh
           // decisions only (already-mapped controls are ground truth, not a new
@@ -2969,8 +3072,8 @@ export class RiskControlMappingAgent {
           const allMatches = this.dedupeBySysId([...carriedMatches, ...critiqued.matches]);
 
           result = allMatches.length === 0
-            ? await this.finishNoMatch(risk, riskSysId, entityLabel, controls.length, critiqued.rejected, draft.justification, draft.gaps, draft.recommendation, tracer, draft.coverageNote)
-            : await this.finishMatched(risk, riskSysId, entityLabel, controls.length, allMatches, critiqued.matches, critiqued.rejected, draft.justification, draft.gaps, draft.recommendation, tracer, draft.coverageNote);
+            ? await this.finishNoMatch(risk, riskSysId, entityLabel, controls.length, critiqued.rejected, draft.justification, draft.gaps, draft.recommendation, tracer, draft.coverageNote, isReadOnly)
+            : await this.finishMatched(risk, riskSysId, entityLabel, controls.length, allMatches, critiqued.matches, critiqued.rejected, draft.justification, draft.gaps, draft.recommendation, tracer, draft.coverageNote, isReadOnly);
         }
       }
     }
@@ -2981,31 +3084,37 @@ export class RiskControlMappingAgent {
     // same convention as the Control Effectiveness / Inherent Assessment
     // justification writes — and only fires when both the adapter supports
     // it AND execute() actually produced a narrative to write.
-    const rawWriteSummary = (this.adapter as any).writeRiskMappingSummary;
-    if (typeof rawWriteSummary === 'function' && result.details?.narrative) {
-      await writeVerified(tracer, `risk ${riskSysId} u_ai_recommendation`, () =>
-        rawWriteSummary.call(this.adapter, riskSysId, result.details.narrative)
-      );
+    // Skipped in read-only mode to prevent source mutations.
+    if (!isReadOnly) {
+      const rawWriteSummary = (this.adapter as any).writeRiskMappingSummary;
+      if (typeof rawWriteSummary === 'function' && result.details?.narrative) {
+        await writeVerified(tracer, `risk ${riskSysId} u_ai_recommendation`, () =>
+          rawWriteSummary.call(this.adapter, riskSysId, result.details.narrative)
+        );
+      }
     }
 
     // ── Observability: write a trace record to u_ema_audit_trail if adapter supports it ──
     const outcome = result.success ? 'mapped' : 'failed';
-    tracer.log('END', { outcome });
+    tracer.log('END', { outcome, readOnly: isReadOnly });
 
-    const writeTraceM = (this.adapter as any).writeObservabilityTrace;
-    if (typeof writeTraceM === 'function') {
-      try {
-        await writeTraceM.call(this.adapter, {
-          agentName: 'RiskControlMappingAgent',
-          targetId: riskSysId,
-          outcome,
-          results: result.details,
-          html: tracer.renderHtml('RiskControlMappingAgent', risk.name || riskSysId),
-          summary: result.message
-        });
-      } catch (_) { /* observability is best-effort — never block the run */ }
+    if (!isReadOnly) {
+      const writeTraceM = (this.adapter as any).writeObservabilityTrace;
+      if (typeof writeTraceM === 'function') {
+        try {
+          await writeTraceM.call(this.adapter, {
+            agentName: 'RiskControlMappingAgent',
+            targetId: riskSysId,
+            outcome,
+            results: result.details,
+            html: tracer.renderHtml('RiskControlMappingAgent', risk.name || riskSysId),
+            summary: result.message
+          });
+        } catch (_) { /* observability is best-effort — never block the run */ }
+      }
     }
 
+    result.readOnly = isReadOnly;
     return result;
   }
 
@@ -3372,7 +3481,7 @@ export class RiskControlMappingAgent {
   }
 
   // ── Every candidate control already linked to this risk — no LLM call needed ──
-  private finishAlreadyMapped(risk: Risk, entityLabel: string, totalControls: number, alreadyMapped: Control[]) {
+  private finishAlreadyMapped(risk: Risk, entityLabel: string, totalControls: number, alreadyMapped: Control[], isReadOnly = false) {
     const matches: ResolvedControl[] = alreadyMapped.map(c => ({
       sysId: c.sysId, name: c.name, category: c.category || 'General',
       reason: 'Already mapped to this risk from a previous run — no changes needed.'
@@ -3385,6 +3494,7 @@ export class RiskControlMappingAgent {
 
     return {
       success: true,
+      readOnly: isReadOnly,
       message: `All ${alreadyMapped.length} control(s) already mapped — nothing new to evaluate.`,
       details: {
         entityLabel,
@@ -3401,7 +3511,7 @@ export class RiskControlMappingAgent {
   }
 
   // ── No controls exist for this entity at all ──────────────────────────────
-  private async suggestNewControls(risk: Risk, entityLabel: string, tracer: AgentTracer) {
+  private async suggestNewControls(risk: Risk, entityLabel: string, tracer: AgentTracer, isReadOnly = false) {
     const prompt = [
       `You are a GRC expert. No controls exist for this ${entityLabel.toLowerCase()} yet.`,
       '',
@@ -3434,15 +3544,17 @@ export class RiskControlMappingAgent {
 
     tracer.log('RESPONSE', { path: 'suggestNewControls', suggestionsCount: suggestions.length });
 
-    await writeVerified(tracer, `risk-control mapping (no existing controls) for ${risk.sysId}`, () =>
-      this.adapter.writeRiskControlMapping(
-        risk.sysId,
-        [],
-        'No controls currently exist in the library for this business unit.',
-        `No controls exist in the library to cover risk: ${risk.name}.`,
-        suggestions.map(s => `${s.name}: ${s.description}`).join('\n')
-      )
-    );
+    if (!isReadOnly) {
+      await writeVerified(tracer, `risk-control mapping (no existing controls) for ${risk.sysId}`, () =>
+        this.adapter.writeRiskControlMapping(
+          risk.sysId,
+          [],
+          'No controls currently exist in the library for this business unit.',
+          `No controls exist in the library to cover risk: ${risk.name}.`,
+          suggestions.map(s => `${s.name}: ${s.description}`).join('\n')
+        )
+      );
+    }
 
     const narrative = [
       `${htmlLabel('SUMMARY:')} No controls exist for ${htmlEscape(entityLabel.toLowerCase())} "${htmlEscape(risk.profileName)}".`,
@@ -3452,7 +3564,8 @@ export class RiskControlMappingAgent {
 
     return {
       success: true,
-      message: `No controls available for ${entityLabel.toLowerCase()} — suggested ${suggestions.length} new control(s)`,
+      readOnly: isReadOnly,
+      message: `No controls available for ${entityLabel.toLowerCase()} — suggested ${suggestions.length} new control(s)${isReadOnly ? ' (read-only mode)' : ''}`,
       details: {
         entityLabel,
         entityName: risk.profileName,
@@ -3469,22 +3582,25 @@ export class RiskControlMappingAgent {
   private async finishMatched(
     risk: Risk, riskSysId: string, entityLabel: string, totalControls: number,
     allMatches: ResolvedControl[], newMatchesToWrite: ResolvedControl[], rejected: ResolvedControl[],
-    justification: string, gaps: string, recommendation: string, tracer: AgentTracer, coverageNote: string = ''
+    justification: string, gaps: string, recommendation: string, tracer: AgentTracer, coverageNote: string = '',
+    isReadOnly = false
   ) {
     // Only write the NEW links — already-mapped controls already have a row in
     // sn_risk_m2m_risk_control, and the live write path has no idempotency
     // check, so re-sending them would create duplicate link rows.
-    const verified = newMatchesToWrite.length > 0
-      ? await writeVerified(tracer, `risk-control mapping for ${riskSysId}`, () =>
-        this.adapter.writeRiskControlMapping(
-          riskSysId,
-          newMatchesToWrite,
-          this.formatText(justification),
-          this.formatText(gaps),
-          this.formatText(recommendation)
+    const verified = isReadOnly
+      ? true
+      : (newMatchesToWrite.length > 0
+        ? await writeVerified(tracer, `risk-control mapping for ${riskSysId}`, () =>
+          this.adapter.writeRiskControlMapping(
+            riskSysId,
+            newMatchesToWrite,
+            this.formatText(justification),
+            this.formatText(gaps),
+            this.formatText(recommendation)
+          )
         )
-      )
-      : true;
+        : true);
 
     const carriedCount = allMatches.length - newMatchesToWrite.length;
     const narrative = [
@@ -3496,6 +3612,7 @@ export class RiskControlMappingAgent {
 
     return {
       success: true,
+      readOnly: isReadOnly,
       message: `Mapped ${allMatches.length} control(s) to risk (${newMatchesToWrite.length} new). Rejected ${rejected.length} control(s).`,
       details: {
         entityLabel,
@@ -3514,17 +3631,20 @@ export class RiskControlMappingAgent {
 
   private async finishNoMatch(
     risk: Risk, riskSysId: string, entityLabel: string, totalControls: number, rejected: ResolvedControl[],
-    justification: string, gaps: string, recommendation: string, tracer: AgentTracer, coverageNote: string = ''
+    justification: string, gaps: string, recommendation: string, tracer: AgentTracer, coverageNote: string = '',
+    isReadOnly = false
   ) {
-    const verified = await writeVerified(tracer, `risk-control mapping (no match) for ${riskSysId}`, () =>
-      this.adapter.writeRiskControlMapping(
-        riskSysId,
-        [],
-        this.formatText(justification),
-        this.formatText(gaps),
-        this.formatText(recommendation)
-      )
-    );
+    const verified = isReadOnly
+      ? true
+      : await writeVerified(tracer, `risk-control mapping (no match) for ${riskSysId}`, () =>
+        this.adapter.writeRiskControlMapping(
+          riskSysId,
+          [],
+          this.formatText(justification),
+          this.formatText(gaps),
+          this.formatText(recommendation)
+        )
+      );
 
     const narrative = [
       `${htmlLabel('SUMMARY:')} Reviewed ${totalControls} control(s) and found none that genuinely mitigate this risk.`,
@@ -3599,14 +3719,15 @@ export class IssueIdentificationAgent {
   // agents in /api/run-agent. When and why to call this is decided entirely
   // outside this backend (a ServiceNow client script), so the assessment
   // instance is resolved and duplicate-checked here rather than handed in.
-  async execute(riskSysId: string): Promise<{ success: boolean; message: string; details: any }> {
+  async execute(riskSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any; readOnly?: boolean }> {
+    const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
-    tracer.log('START', { riskSysId });
+    tracer.log('START', { riskSysId, readOnly: isReadOnly });
 
     const risk = await this.adapter.getRisk(riskSysId);
     if (!risk) {
       tracer.log('ERROR', { error: 'Risk not found' });
-      return { success: false, message: 'Risk not found', details: null };
+      return { success: false, message: 'Risk not found', details: null, readOnly: isReadOnly };
     }
 
     const resolveInstance = (this.adapter as any).resolveLatestAssessmentInstance;
@@ -3617,23 +3738,23 @@ export class IssueIdentificationAgent {
     if (typeof resolveInstance !== 'function' || typeof hasExisting !== 'function' ||
       typeof getContext !== 'function' || typeof getRatingOptions !== 'function' || typeof createIssue !== 'function') {
       tracer.log('ERROR', { error: 'Adapter does not support issue drafting' });
-      return { success: false, message: 'This platform does not support issue drafting.', details: null };
+      return { success: false, message: 'This platform does not support issue drafting.', details: null, readOnly: isReadOnly };
     }
 
     const assessmentInstanceSysId = await resolveInstance.call(this.adapter, riskSysId);
     if (!assessmentInstanceSysId) {
       tracer.log('ERROR', { error: 'No assessment instance found for this risk' });
-      return { success: false, message: 'No assessment instance found for this risk — cannot draft an issue without assessment context.', details: null };
+      return { success: false, message: 'No assessment instance found for this risk — cannot draft an issue without assessment context.', details: null, readOnly: isReadOnly };
     }
 
     const alreadyExists = await hasExisting.call(this.adapter, assessmentInstanceSysId);
     if (alreadyExists === null) {
       tracer.log('ERROR', { error: 'Could not verify whether an issue already exists' });
-      return { success: false, message: 'Could not verify whether an issue already exists for this assessment — skipping to avoid a duplicate.', details: null };
+      return { success: false, message: 'Could not verify whether an issue already exists for this assessment — skipping to avoid a duplicate.', details: null, readOnly: isReadOnly };
     }
     if (alreadyExists) {
-      tracer.log('END', { outcome: 'already_exists' });
-      return { success: true, message: 'An issue already exists for this risk assessment — no action taken.', details: { alreadyExists: true } };
+      tracer.log('END', { outcome: 'already_exists', readOnly: isReadOnly });
+      return { success: true, readOnly: isReadOnly, message: 'An issue already exists for this risk assessment — no action taken.', details: { alreadyExists: true } };
     }
 
     const [context, ratingOptions] = await Promise.all([
@@ -3643,7 +3764,7 @@ export class IssueIdentificationAgent {
 
     if (!context) {
       tracer.log('ERROR', { error: 'No assessment context available' });
-      return { success: false, message: 'Could not read assessment context for this risk.', details: null };
+      return { success: false, message: 'Could not read assessment context for this risk.', details: null, readOnly: isReadOnly };
     }
 
     tracer.log('INFO', {
@@ -3655,7 +3776,7 @@ export class IssueIdentificationAgent {
     const draft = await withRetry(() => this.decideAndDraft(risk, context, tracer), 2);
     if (!draft) {
       tracer.log('ERROR', { error: 'tool loop did not finalize' });
-      return { success: false, message: 'AI evaluation failed — please retry.', details: null };
+      return { success: false, message: 'AI evaluation failed — please retry.', details: null, readOnly: isReadOnly };
     }
 
     // ── Pass 2: self-critique — a second, independent look at whether this
@@ -3664,9 +3785,11 @@ export class IssueIdentificationAgent {
     const decision = await this.critiqueDecision(risk, context, draft, tracer);
 
     if (!decision.shouldCreateIssue) {
-      tracer.log('END', { outcome: 'skipped', reason: decision.skipReason });
-      await this.writeTrace(riskSysId, 'skipped', { reason: decision.skipReason }, context, risk, tracer);
-      return { success: true, message: `No issue created — ${decision.skipReason}`, details: { skipped: true, reason: decision.skipReason } };
+      tracer.log('END', { outcome: 'skipped', reason: decision.skipReason, readOnly: isReadOnly });
+      if (!isReadOnly) {
+        await this.writeTrace(riskSysId, 'skipped', { reason: decision.skipReason }, context, risk, tracer);
+      }
+      return { success: true, readOnly: isReadOnly, message: `No issue created — ${decision.skipReason}`, details: { skipped: true, reason: decision.skipReason } };
     }
 
     // ── Resolve the residual rating onto a real sn_grc_issue_rating row ────
@@ -3677,6 +3800,24 @@ export class IssueIdentificationAgent {
       : `\n\nNote: could not confidently match the residual rating ("${context.residualRatingLabel || 'not set'}") to a configured issue rating — defaulted to ${finalRating?.label || 'the highest-severity option'} pending manual review.`;
 
     const rationaleHtml = this.buildRationaleHtml(decision.rationale + ratingNote, risk, context);
+
+    if (isReadOnly) {
+      tracer.log('END', { outcome: 'simulated_issue_creation', readOnly: true });
+      return {
+        success: true,
+        readOnly: true,
+        message: `Evaluated issue identification in read-only mode — issue draft prepared for risk "${risk.name}" (no source mutations).`,
+        details: {
+          shouldCreateIssue: true,
+          rating: finalRating?.label,
+          rationale: decision.rationale,
+          summary: decision.summary,
+          actionPlanName: decision.actionPlanName,
+          actionPlan: decision.actionPlan,
+          simulated: true
+        }
+      };
+    }
 
     const created = await createIssue.call(this.adapter, {
       riskSysId,

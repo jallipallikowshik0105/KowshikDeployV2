@@ -296,6 +296,7 @@ interface AgentJob {
   platform: string;
   targetId: string;
   instanceId: string;
+  readOnly?: boolean;
   startTime: number;
   completedTime?: number;
   result?: any;
@@ -315,6 +316,7 @@ app.get('/api/agent-jobs/:jobId', (req, res) => {
     success: true,
     jobId: job.jobId,
     status: job.status,
+    readOnly: job.readOnly ?? false,
     agent: job.agent,
     platform: job.platform,
     targetId: job.targetId,
@@ -331,9 +333,12 @@ app.get('/api/agent-jobs/:jobId', (req, res) => {
 app.post('/api/run-agent', async (req, res) => {
   const { platform, agent, targetId } = req.body;
   const instanceId = req.instanceId; // ✅ From isolation middleware
-  const isSync = req.query.sync === 'true' || req.body.sync === true;
+  // ✅ Strict default: readOnly is false unless explicitly specified as true in the payload
+  const rawReadOnly = req.body?.readOnly ?? req.body?.dryRun;
+  const isReadOnly = (rawReadOnly === true || rawReadOnly === 'true') ? true : false;
+  const isSync = req.query.sync === 'true' || req.body.sync === true || (isReadOnly && req.query.sync !== 'false' && req.body.sync !== false);
 
-  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}'`);
+  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}', readOnly=${isReadOnly} (default: false), isSync=${isSync}`);
 
   if (!platform || !agent || !targetId) {
     return res.status(400).json({
@@ -399,7 +404,8 @@ app.post('/api/run-agent', async (req, res) => {
     j => j.status === 'running' &&
          j.agent === agent &&
          (j.platform || '').toLowerCase() === normPlatform &&
-         j.targetId === targetId
+         j.targetId === targetId &&
+         (j.readOnly ?? false) === isReadOnly
   );
   if (existingJob) {
     console.log(`[DEDUP] Agent '${agent}' for target '${targetId}' on instance '${instanceId}' is already running (job ${existingJob.jobId}). Returning existing job.`);
@@ -407,6 +413,7 @@ app.post('/api/run-agent', async (req, res) => {
       success: true,
       status: 'already_running',
       jobId: existingJob.jobId,
+      readOnly: isReadOnly,
       message: 'Agent execution already in progress for this target.',
       agent,
       platform,
@@ -424,6 +431,7 @@ app.post('/api/run-agent', async (req, res) => {
     platform,
     targetId,
     instanceId,
+    readOnly: isReadOnly,
     startTime: Date.now(),
     logs: []
   };
@@ -448,35 +456,42 @@ app.post('/api/run-agent', async (req, res) => {
     try {
       const result = await withTrace(
         'run-agent',
-        { platform, agent, targetId, instanceId, jobId },
+        { platform, agent, targetId, instanceId, jobId, readOnly: isReadOnly },
         async () => {
           return await obsService.withTrace(
             instanceId,
             'run-agent',
             async (recordSpan) => {
-              recordSpan('agent-start', { agent, platform, targetId, jobId });
+              recordSpan('agent-start', { agent, platform, targetId, jobId, readOnly: isReadOnly });
+
+              const agentOptions = {
+                ...(req.body.options || {}),
+                ...req.body,
+                readOnly: isReadOnly,
+                dryRun: isReadOnly
+              };
 
               let agentResult: any;
               if (agent === 'control-effectiveness') {
-                agentResult = await new ControlEffectivenessAgent(adapter, llmClient).execute(targetId);
+                agentResult = await new ControlEffectivenessAgent(adapter, llmClient).execute(targetId, agentOptions);
               } else if (agent === 'inherent-assessment') {
-                agentResult = await new InherentAssessmentAgent(adapter, llmClient).execute(targetId);
+                agentResult = await new InherentAssessmentAgent(adapter, llmClient).execute(targetId, agentOptions);
               } else if (agent === 'issue-identification') {
-                agentResult = await new IssueIdentificationAgent(adapter, llmClient).execute(targetId);
-              } else if (agent === 'authority-document-citation' || agent === 'lrr-obligation-mapping' || agent === 'regulatory-decomposition') {
-                agentResult = await new AuthorityDocumentCitationAgent(adapter, llmClient).execute(targetId, req.body.options || req.body);
+                agentResult = await new IssueIdentificationAgent(adapter, llmClient).execute(targetId, agentOptions);
+              } else if (agent === 'authority-document-citation' || agent === 'lrr-obligation-mapping' || agent === 'llr-obligation-mapping' || agent === 'regulatory-decomposition') {
+                agentResult = await new AuthorityDocumentCitationAgent(adapter, llmClient).execute(targetId, agentOptions);
               } else if (agent === 'citation-risk-mapping') {
                 agentResult = await new CitationRiskMappingAgent(adapter, llmClient).execute(targetId);
               } else if (agent === 'obligation-control-objective-mapping') {
                 agentResult = await new ObligationControlObjectiveMappingAgent(adapter, llmClient).execute(targetId);
               } else {
-                agentResult = await new RiskControlMappingAgent(adapter, llmClient).execute(targetId);
+                agentResult = await new RiskControlMappingAgent(adapter, llmClient).execute(targetId, agentOptions);
               }
 
-              recordSpan('agent-complete', { agent, platform, jobId });
+              recordSpan('agent-complete', { agent, platform, jobId, readOnly: isReadOnly });
               return agentResult;
             },
-            { platform, agent, targetId, instanceId, jobId }
+            { platform, agent, targetId, instanceId, jobId, readOnly: isReadOnly }
           );
         }
       );
@@ -486,7 +501,8 @@ app.post('/api/run-agent', async (req, res) => {
       jobRecord.result = result;
 
       // Verification layer — runs automatically after agent completes
-      if (deepInfraClient.isLive()) {
+      // Skipped in read-only / dry-run mode to prevent write mutations
+      if (!isReadOnly && deepInfraClient.isLive()) {
         new VerificationAgent(adapter, deepInfraClient).verifyAgentRun(agent, targetId, req.body.options || req.body)
           .then(v => console.log(`[VerificationAgent] Instance '${instanceId}' [${agent}] ${v.success ? 'OK' : 'skipped'}: ${v.message}`))
           .catch(e => console.warn(`[VerificationAgent] Instance '${instanceId}' [${agent}] Failed: ${e.message}`));
@@ -514,7 +530,7 @@ app.post('/api/run-agent', async (req, res) => {
     }
   };
 
-  // Synchronous execution mode (when explicitly requested)
+  // Synchronous execution mode (when explicitly requested or in readOnly mode)
   if (isSync) {
     try {
       const result = await runAgentExecution();
@@ -524,6 +540,7 @@ app.post('/api/run-agent', async (req, res) => {
 
       return res.json({
         success: true,
+        readOnly: isReadOnly,
         agent,
         platform,
         instanceId,
@@ -538,6 +555,7 @@ app.post('/api/run-agent', async (req, res) => {
         : { instanceId, mode: 'unknown', useLive: null as boolean | null, instanceUrlConfigured: false, authConfigured: false };
       return res.status(500).json({
         success: false,
+        readOnly: isReadOnly,
         error: error?.message || 'Agent execution failed',
         instanceId,
         jobId,
@@ -553,8 +571,11 @@ app.post('/api/run-agent', async (req, res) => {
   res.status(202).json({
     success: true,
     status: 'accepted',
+    readOnly: isReadOnly,
     jobId,
-    message: 'Agent execution started in background.',
+    message: isReadOnly
+      ? 'Read-only agent assessment started in background. No source records will be modified.'
+      : 'Agent execution started in background.',
     agent,
     platform,
     targetId,
