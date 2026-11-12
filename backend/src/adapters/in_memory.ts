@@ -246,27 +246,30 @@ export class InMemoryAdapter extends BaseGRCAdapter {
       });
 
       // Prepare Control Test Evidence
-      const rawTests = c.tests || [];
-      const normalizedTests = rawTests.map((t: any, tIdx: number) => ({
-        sysId: t.sysId || `test_${ctlId}_${tIdx + 1}`,
-        number: t.number || t.testNumber || `CT-${tIdx + 1}`,
-        name: t.name || t.testName || `Test ${tIdx + 1}`,
-        state: t.state || 'Closed Complete',
-        effectiveness: t.effectiveness || (t.status === 'Passed' ? 'Effective' : (t.status === 'Failed' ? 'Ineffective' : 'none')),
-        status: t.status || (t.effectiveness === 'Effective' ? 'Passed' : 'In Progress'),
-        latestResult: t.latestResult || t.status || 'Satisfactory',
-        resultDate: t.resultDate || t.testDate || new Date().toISOString().substring(0, 10),
-        openIssues: (t.openIssues || []).map((oi: any, oIdx: number) => ({
-          sysId: oi.sysId || `oi_${oIdx + 1}`,
-          number: oi.number || oi.issueNumber || `OI-${oIdx + 1}`,
-          desc: oi.desc || oi.description || '',
-          state: oi.state || 'Open',
-          priority: oi.priority || 'Medium'
-        })),
-        closedIssues: t.closedIssues || 0
-      }));
+      const rawTests = Array.isArray(c.tests) ? c.tests : (c.tests && typeof c.tests === 'object' ? [c.tests] : []);
+      const normalizedTests = rawTests.map((t: any, tIdx: number) => {
+        const rawTestIssues = Array.isArray(t.openIssues) ? t.openIssues : (t.openIssues && typeof t.openIssues === 'object' ? [t.openIssues] : []);
+        return {
+          sysId: t.sysId || `test_${ctlId}_${tIdx + 1}`,
+          number: t.number || t.testNumber || `CT-${tIdx + 1}`,
+          name: t.name || t.testName || `Test ${tIdx + 1}`,
+          state: t.state || 'Closed Complete',
+          effectiveness: t.effectiveness || (t.status === 'Passed' ? 'Effective' : (t.status === 'Failed' ? 'Ineffective' : 'none')),
+          status: t.status || (t.effectiveness === 'Effective' ? 'Passed' : 'In Progress'),
+          latestResult: t.latestResult || t.status || 'Satisfactory',
+          resultDate: t.resultDate || t.testDate || new Date().toISOString().substring(0, 10),
+          openIssues: rawTestIssues.map((oi: any, oIdx: number) => ({
+            sysId: oi.sysId || `oi_${oIdx + 1}`,
+            number: oi.number || oi.issueNumber || `OI-${oIdx + 1}`,
+            desc: oi.desc || oi.description || '',
+            state: oi.state || 'Open',
+            priority: oi.priority || 'Medium'
+          })),
+          closedIssues: t.closedIssues || 0
+        };
+      });
 
-      const rawControlIssues = c.openIssues || [];
+      const rawControlIssues = Array.isArray(c.openIssues) ? c.openIssues : (c.openIssues && typeof c.openIssues === 'object' ? [c.openIssues] : []);
       const normalizedControlIssues = rawControlIssues.map((ci: any, ciIdx: number) => ({
         sysId: ci.sysId || `ci_${ctlId}_${ciIdx + 1}`,
         number: ci.number || ci.issueNumber || `CI-${ciIdx + 1}`,
@@ -326,6 +329,10 @@ export class InMemoryAdapter extends BaseGRCAdapter {
           const factorIssues: any[] = [];
 
           if (testData) {
+            const rawFactorOpenIssues = Array.isArray(testData.openIssues)
+              ? testData.openIssues
+              : (testData.openIssues && typeof testData.openIssues === 'object' ? [testData.openIssues] : []);
+
             if (testData.status || testData.effectiveness || testData.result) {
               const testItem = {
                 sysId: `test_${fId}`,
@@ -336,8 +343,8 @@ export class InMemoryAdapter extends BaseGRCAdapter {
                 status: testData.status || (testData.effectiveness === 'Effective' ? 'Passed' : 'Failed'),
                 latestResult: testData.result || testData.latestResult || testData.status || 'Completed',
                 resultDate: testData.resultDate || testData.testDate || new Date().toISOString().substring(0, 10),
-                openIssues: (testData.openIssues || []).map((oi: any, oIdx: number) => ({
-                  sysId: `oi_${fId}_${oIdx + 1}`,
+                openIssues: rawFactorOpenIssues.map((oi: any, oIdx: number) => ({
+                  sysId: oi.sysId || `oi_${fId}_${oIdx + 1}`,
                   number: oi.number || `OI-${oIdx + 1}`,
                   desc: oi.desc || oi.description || '',
                   state: 'Open',
@@ -348,8 +355,8 @@ export class InMemoryAdapter extends BaseGRCAdapter {
               factorTests.push(testItem);
               normalizedTests.push(testItem);
             }
-            if (Array.isArray(testData.openIssues)) {
-              testData.openIssues.forEach((oi: any, oiIdx: number) => {
+            if (rawFactorOpenIssues.length > 0) {
+              rawFactorOpenIssues.forEach((oi: any, oiIdx: number) => {
                 const issueItem = {
                   sysId: `ci_${fId}_${oiIdx + 1}`,
                   number: oi.number || oi.issueNumber || `CI-${oiIdx + 1}`,
