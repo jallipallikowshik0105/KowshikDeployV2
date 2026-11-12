@@ -169,6 +169,17 @@ app.use((req, res, next) => {
 
   const platform = (req.body?.platform || req.query?.platform || '').toLowerCase().trim();
   const isSalesforce = platform === 'salesforce' || platform.includes('salesforce') || instanceId === 'salesforce';
+  const isDirectData = Boolean(req.body?.data && typeof req.body.data === 'object');
+  const isInMemory = platform === 'in_memory' || isDirectData;
+
+  // Direct JSON payloads and Salesforce requests bypass ServiceNow instanceRegistry checks
+  if (isInMemory) {
+    req.instanceId = instanceId || 'in_memory';
+    req.obsService = obsService;
+    req.cacheService = cacheService;
+    console.log(`[ISOLATION] ${req.method} ${req.path} from direct in-memory payload (instance: '${req.instanceId}')`);
+    return next();
+  }
 
   // If request is from Salesforce, isolate it under the 'salesforce' platform context
   // and do NOT validate against ServiceNow instanceRegistry.

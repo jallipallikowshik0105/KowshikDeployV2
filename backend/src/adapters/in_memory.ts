@@ -86,6 +86,19 @@ export interface InMemoryAgentPayload {
       state?: string;
     }>;
   }>;
+  controlFactors?: Array<{
+    id?: string;
+    sysId?: string;
+    factorSysId?: string;
+    name?: string;
+    factorName?: string;
+    description?: string;
+    factorDesc?: string;
+    guidance?: string;
+    scale?: string[];
+    choiceList?: string[];
+    choiceMap?: Record<string, number>;
+  }>;
   ratingScale?: string[];
   factorGuidance?: string | { name?: string; guidance?: string };
   guidance?: string;
@@ -98,6 +111,7 @@ export class InMemoryAdapter extends BaseGRCAdapter {
   private controlEvidenceMap = new Map<string, TestEvidence>();
   private inherentFactors: Factor[] = [];
   private controlFactorRows: FactorResponse[] = [];
+  private factorChoiceMap = new Map<string, Factor>();
   private alreadyMappedIds = new Set<string>();
   private entityIssues: Array<{ desc: string; state: string; number?: string; priority?: string }> = [];
 
@@ -168,7 +182,52 @@ export class InMemoryAdapter extends BaseGRCAdapter {
       priority: iss.priority || 'Medium'
     }));
 
-    // 5. Initialize Controls (for Risk-Control Mapping & Control Effectiveness)
+    // 5. Initialize Control Effectiveness Factors (multi-factor or single fallback)
+    const defaultControlFactors: Factor[] = [];
+    if (Array.isArray(data.controlFactors) && data.controlFactors.length > 0) {
+      data.controlFactors.forEach((cf: any, idx: number) => {
+        const fId = cf.id || cf.sysId || cf.factorSysId || `ctl_fac_${idx + 1}`;
+        const fName = cf.name || cf.factorName || `Control Factor ${idx + 1}`;
+        const fDesc = cf.description || cf.factorDesc || fName;
+        const guidance = cf.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
+        const scale = cf.scale || cf.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
+        const choiceMap: Record<string, number> = cf.choiceMap || {};
+        if (Object.keys(choiceMap).length === 0) {
+          scale.forEach((label: string, sIdx: number) => { choiceMap[label] = sIdx + 1; });
+        }
+        const factorObj: Factor = {
+          sysId: fId,
+          factorSysId: fId,
+          factorName: fName,
+          factorDesc: fDesc,
+          guidance,
+          choiceList: scale,
+          choiceMap
+        };
+        defaultControlFactors.push(factorObj);
+        this.factorChoiceMap.set(fId, factorObj);
+      });
+    } else {
+      const scale = data.ratingScale || ['Effective', 'Partially Effective', 'Ineffective', 'Not Assessed'];
+      const choiceMap: Record<string, number> = {};
+      scale.forEach((label, idx) => { choiceMap[label] = idx + 1; });
+      const guidance = typeof data.factorGuidance === 'string'
+        ? data.factorGuidance
+        : (data.factorGuidance?.guidance || data.guidance || 'Operating effectiveness based on test execution evidence and open issues.');
+      const singleFactor: Factor = {
+        sysId: 'ctl_effectiveness_factor_001',
+        factorSysId: 'ctl_effectiveness_factor_001',
+        factorName: typeof data.factorGuidance === 'object' && data.factorGuidance?.name ? data.factorGuidance.name : 'Design & Operating Effectiveness',
+        factorDesc: 'Assessment of control mitigating performance.',
+        guidance,
+        choiceList: scale,
+        choiceMap
+      };
+      defaultControlFactors.push(singleFactor);
+      this.factorChoiceMap.set('ctl_effectiveness_factor_001', singleFactor);
+    }
+
+    // 6. Initialize Controls (for Risk-Control Mapping & Control Effectiveness)
     const rawControls = data.controlsToAssess || data.controls || data.candidateControls || [];
     rawControls.forEach((c: any, idx: number) => {
       const ctlId = c.controlId || c.id || c.sysId || `ctl_${idx + 1}`;
@@ -229,14 +288,85 @@ export class InMemoryAdapter extends BaseGRCAdapter {
       });
       (this.controlEvidenceMap.get(ctlId) as any).tests = normalizedTests;
 
-      // Link control to assessment response row for Control Effectiveness
-      this.controlFactorRows.push({
-        sysId: `resp_ctl_${ctlId}`,
-        factorSysId: 'ctl_effectiveness_factor_001',
-        factorName: 'Design & Operating Effectiveness',
-        controlSysId: ctlId,
-        controlName: ctlName
-      });
+      // Link control to assessment response rows for Control Effectiveness
+      if (Array.isArray(c.factors) && c.factors.length > 0) {
+        c.factors.forEach((f: any, fIdx: number) => {
+          const fId = f.id || f.sysId || `fac_${ctlId}_${fIdx + 1}`;
+          const fName = f.name || f.factorName || `Factor ${fIdx + 1}`;
+          const fDesc = f.description || f.factorDesc || fName;
+          const guidance = f.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
+          const scale = f.scale || f.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
+          const choiceMap: Record<string, number> = f.choiceMap || {};
+          if (Object.keys(choiceMap).length === 0) {
+            scale.forEach((label: string, sIdx: number) => { choiceMap[label] = sIdx + 1; });
+          }
+          const factorObj: Factor = {
+            sysId: fId,
+            factorSysId: fId,
+            factorName: fName,
+            factorDesc: fDesc,
+            guidance,
+            choiceList: scale,
+            choiceMap
+          };
+          this.factorChoiceMap.set(fId, factorObj);
+
+          this.controlFactorRows.push({
+            sysId: `resp_ctl_${ctlId}_${fId}`,
+            factorSysId: fId,
+            factorName: fName,
+            controlSysId: ctlId,
+            controlName: ctlName
+          });
+
+          // Ingest factor-level control test evidence
+          const testData = f.controlTest || f.evidence || f.test;
+          if (testData) {
+            if (testData.status || testData.effectiveness || testData.result) {
+              normalizedTests.push({
+                sysId: `test_${fId}`,
+                number: testData.testNumber || testData.number || `CT-${fId}`,
+                name: testData.testName || testData.name || `${fName} Test`,
+                state: testData.state || 'Closed Complete',
+                effectiveness: testData.effectiveness || (testData.status === 'Passed' ? 'Effective' : (testData.status === 'Failed' ? 'Ineffective' : 'none')),
+                status: testData.status || (testData.effectiveness === 'Effective' ? 'Passed' : 'Failed'),
+                latestResult: testData.result || testData.latestResult || testData.status || 'Completed',
+                resultDate: testData.resultDate || testData.testDate || new Date().toISOString().substring(0, 10),
+                openIssues: (testData.openIssues || []).map((oi: any, oIdx: number) => ({
+                  sysId: `oi_${fId}_${oIdx + 1}`,
+                  number: oi.number || `OI-${oIdx + 1}`,
+                  desc: oi.desc || oi.description || '',
+                  state: 'Open',
+                  priority: oi.priority || 'Medium'
+                })),
+                closedIssues: 0
+              });
+            }
+            if (Array.isArray(testData.openIssues)) {
+              testData.openIssues.forEach((oi: any, oiIdx: number) => {
+                normalizedControlIssues.push({
+                  sysId: `ci_${fId}_${oiIdx + 1}`,
+                  number: oi.number || oi.issueNumber || `CI-${oiIdx + 1}`,
+                  desc: oi.desc || oi.description || '',
+                  state: 'Open',
+                  priority: oi.priority || 'High'
+                });
+              });
+            }
+          }
+        });
+      } else {
+        // Fall back to defaultControlFactors
+        defaultControlFactors.forEach(cf => {
+          this.controlFactorRows.push({
+            sysId: `resp_ctl_${ctlId}_${cf.factorSysId}`,
+            factorSysId: cf.factorSysId,
+            factorName: cf.factorName,
+            controlSysId: ctlId,
+            controlName: ctlName
+          });
+        });
+      }
     });
 
     // 6. Initialize Inherent Assessment Factors (Hierarchy & Flat supported)
@@ -372,6 +502,16 @@ export class InMemoryAdapter extends BaseGRCAdapter {
     return 'in_memory';
   }
 
+  getAdapterDiagnostics() {
+    return {
+      instanceId: 'in_memory',
+      mode: 'direct_payload',
+      useLive: false,
+      instanceUrlConfigured: true,
+      authConfigured: true
+    };
+  }
+
   // Read Operations
   async getAllRisks(): Promise<Risk[]> {
     return [this.riskRecord];
@@ -403,11 +543,16 @@ export class InMemoryAdapter extends BaseGRCAdapter {
   }
 
   async getFactorChoices(factorSysId: string): Promise<Factor | null> {
-    // If asking for a specific inherent factor
+    // 1. Check registered control factors map
+    if (this.factorChoiceMap.has(factorSysId)) {
+      return this.factorChoiceMap.get(factorSysId)!;
+    }
+
+    // 2. If asking for a specific inherent factor
     const inherent = this.inherentFactors.find(f => f.factorSysId === factorSysId || f.sysId === factorSysId);
     if (inherent) return inherent;
 
-    // Otherwise return control effectiveness factor choices
+    // 3. Otherwise return fallback control effectiveness factor choices
     const scale = this.rawData.ratingScale || ['Effective', 'Partially Effective', 'Ineffective', 'Not Assessed'];
     const choiceMap: Record<string, number> = {};
     scale.forEach((label, idx) => { choiceMap[label] = idx + 1; });
