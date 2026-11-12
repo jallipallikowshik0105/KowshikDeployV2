@@ -23,6 +23,7 @@ if (!process.env.SERVICENOW_INSTANCE_002_URL && fs.existsSync(envPath)) {
 }
 import { ServiceNowAdapter } from './adapters/servicenow';
 import { SalesforceAdapter } from './adapters/salesforce';
+import { InMemoryAdapter } from './adapters/in_memory';
 import { DynamicAdapter } from './adapters/dynamic_adapter';
 import { SalesforceDescribeConnector } from './adapters/connectors/salesforce_describe';
 import { GeminiLLMClient, GroqLLMClient, DeepInfraLLMClient } from './llm/llm_client';
@@ -331,18 +332,25 @@ app.get('/api/agent-jobs/:jobId', (req, res) => {
 
 // Endpoint to run any core GRC agent dynamically
 app.post('/api/run-agent', async (req, res) => {
-  const { platform, agent, targetId } = req.body;
+  const dataPayload = req.body.data;
+  const isDirectData = Boolean(dataPayload && typeof dataPayload === 'object');
+  const platform = isDirectData ? (req.body.platform || 'in_memory') : req.body.platform;
+  const agent = req.body.agent;
+  const targetId = isDirectData
+    ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || 'in_memory_target')
+    : req.body.targetId;
+
   const instanceId = req.instanceId; // ✅ From isolation middleware
   // ✅ Strict default: readOnly is false unless explicitly specified as true in the payload
   const rawReadOnly = req.body?.readOnly ?? req.body?.dryRun;
   const isReadOnly = (rawReadOnly === true || rawReadOnly === 'true') ? true : false;
-  const isSync = req.query.sync === 'true' || req.body.sync === true || (isReadOnly && req.query.sync !== 'false' && req.body.sync !== false);
+  const isSync = req.query.sync === 'true' || req.body.sync === true || (isReadOnly && req.query.sync !== 'false' && req.body.sync !== false) || (isDirectData && req.query.sync !== 'false' && req.body.sync !== false);
 
-  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}', readOnly=${isReadOnly} (default: false), isSync=${isSync}`);
+  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}', isDirectData=${isDirectData}, readOnly=${isReadOnly} (default: false), isSync=${isSync}`);
 
   if (!platform || !agent || !targetId) {
     return res.status(400).json({
-      error: 'Missing parameters platform, agent, or targetId.',
+      error: 'Missing parameters platform, agent, targetId, or data.',
       instanceId
     });
   }
@@ -360,7 +368,10 @@ app.post('/api/run-agent', async (req, res) => {
   // ✅ ISOLATION: Select adapter for THIS instance only
   let adapter: any;
   try {
-    if (normPlatform === 'servicenow') {
+    if (isDirectData || normPlatform === 'in_memory') {
+      adapter = new InMemoryAdapter(dataPayload || {});
+      console.log(`[IN-MEMORY] Using InMemoryAdapter with direct JSON data for agent '${agent}'`);
+    } else if (normPlatform === 'servicenow') {
       adapter = instanceRegistry.getAdapter(instanceId);
       console.log(`[ISOLATION] Using registered ServiceNow adapter for instance '${instanceId}'`);
     } else if (normPlatform === 'salesforce' || normPlatform.includes('salesforce')) {
@@ -501,8 +512,8 @@ app.post('/api/run-agent', async (req, res) => {
       jobRecord.result = result;
 
       // Verification layer — runs automatically after agent completes
-      // Skipped in read-only / dry-run mode to prevent write mutations
-      if (!isReadOnly && deepInfraClient.isLive()) {
+      // Skipped in read-only / dry-run mode and direct in-memory mode
+      if (!isReadOnly && !isDirectData && deepInfraClient.isLive()) {
         new VerificationAgent(adapter, deepInfraClient).verifyAgentRun(agent, targetId, req.body.options || req.body)
           .then(v => console.log(`[VerificationAgent] Instance '${instanceId}' [${agent}] ${v.success ? 'OK' : 'skipped'}: ${v.message}`))
           .catch(e => console.warn(`[VerificationAgent] Instance '${instanceId}' [${agent}] Failed: ${e.message}`));

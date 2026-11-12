@@ -198,7 +198,11 @@ export class GeminiLLMClient extends BaseLLMClient {
         data = response.data;
       } catch (error: any) {
         console.error('[GeminiLLMClient] Tool-loop HTTP error:', error?.response?.data || error.message);
-        if (process.env.GROQ_API_KEY) {
+        if (process.env.DEEPINFRA_API_KEY) {
+          console.log('[GeminiLLMClient] Seamlessly falling back to DeepInfra for tool loop...');
+          const deepInfra = new DeepInfraLLMClient();
+          return deepInfra.runToolLoop<T>(systemInstruction, initialPrompt, tools, finalAnswerTool, executeTool, maxTurns);
+        } else if (process.env.GROQ_API_KEY) {
           console.log('[GeminiLLMClient] Seamlessly falling back to Groq for tool loop...');
           const groq = new GroqLLMClient();
           return groq.runToolLoop<T>(systemInstruction, initialPrompt, tools, finalAnswerTool, executeTool, maxTurns);
@@ -554,6 +558,7 @@ export class GroqLLMClient extends BaseLLMClient {
         data = response.data;
       } catch (error: any) {
         const detail = error?.response?.data ? JSON.stringify(error.response.data) : error.message;
+        console.error('[GroqLLMClient] Tool-loop HTTP error:', detail);
         recordSpan('llm.groq_tool_loop', t0, 'error', { model: this.model, turn, reason: detail });
         return null;
       }

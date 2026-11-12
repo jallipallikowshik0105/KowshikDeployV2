@@ -1,0 +1,572 @@
+import { BaseGRCAdapter } from './base';
+import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse } from '../core/models';
+
+export interface InMemoryAgentPayload {
+  risk?: {
+    id?: string;
+    sysId?: string;
+    name?: string;
+    description?: string;
+    entity?: string;
+    profileName?: string;
+    profileSysId?: string;
+    citations?: string;
+  };
+  // Risk Control Mapping inputs
+  controls?: Array<{
+    id?: string;
+    sysId?: string;
+    name?: string;
+    description?: string;
+    category?: string;
+    active?: boolean;
+    tests?: any[];
+    openIssues?: any[];
+  }>;
+  candidateControls?: Array<any>;
+  alreadyMappedControlIds?: string[];
+  entityOpenIssues?: Array<{
+    number?: string;
+    desc: string;
+    state?: string;
+    priority?: string;
+  }>;
+  issues?: Array<any>;
+
+  // Inherent Assessment inputs (support both hierarchical dimensions & flat factors)
+  assessment?: {
+    dimensions?: {
+      impact?: {
+        description?: string;
+        factors?: Array<any>;
+      };
+      likelihood?: {
+        description?: string;
+        factors?: Array<any>;
+      };
+    };
+    factors?: Array<any>;
+  };
+  factors?: Array<any>;
+  investigationEvidence?: {
+    financial?: any;
+    regulatory?: any;
+    customer?: any;
+    reputational?: any;
+    [key: string]: any;
+  };
+
+  // Control Effectiveness inputs
+  controlsToAssess?: Array<{
+    controlId?: string;
+    id?: string;
+    sysId?: string;
+    controlName?: string;
+    name?: string;
+    tests?: Array<{
+      testNumber?: string;
+      number?: string;
+      testName?: string;
+      name?: string;
+      status?: string;
+      effectiveness?: string;
+      state?: string;
+      latestResult?: string;
+      resultDate?: string;
+      sampleSizeTested?: number;
+      sampleExceptions?: number;
+      openIssues?: any[];
+    }>;
+    openIssues?: Array<{
+      issueNumber?: string;
+      number?: string;
+      description?: string;
+      desc?: string;
+      priority?: string;
+      state?: string;
+    }>;
+  }>;
+  ratingScale?: string[];
+  factorGuidance?: string | { name?: string; guidance?: string };
+  guidance?: string;
+}
+
+export class InMemoryAdapter extends BaseGRCAdapter {
+  private riskRecord!: Risk;
+  private assessmentInstanceRecord!: AssessmentInstance;
+  private controlRecords: Control[] = [];
+  private controlEvidenceMap = new Map<string, TestEvidence>();
+  private inherentFactors: Factor[] = [];
+  private controlFactorRows: FactorResponse[] = [];
+  private alreadyMappedIds = new Set<string>();
+  private entityIssues: Array<{ desc: string; state: string; number?: string; priority?: string }> = [];
+
+  // Inherent specific evidence buffers
+  private financialEvents: any[] = [];
+  private complianceExams: any[] = [];
+  private grcIssues: any[] = [];
+  private incidents: any[] = [];
+  private externalEvents: any[] = [];
+
+  // Recorded outputs & telemetry
+  public recordedWrites: {
+    controlEffectiveness: any[];
+    inherentFactors: any[];
+    riskControlMappings: any[];
+    failures: any[];
+    riskMappingSummary?: string;
+    inherentSummary?: string;
+    controlSummary?: string;
+    traces: any[];
+  } = {
+    controlEffectiveness: [],
+    inherentFactors: [],
+    riskControlMappings: [],
+    failures: [],
+    traces: []
+  };
+
+  constructor(private rawData: InMemoryAgentPayload) {
+    super();
+    this.initializeData(rawData || {});
+  }
+
+  private initializeData(data: InMemoryAgentPayload) {
+    // 1. Initialize Risk
+    const r = data.risk || {};
+    const riskId = r.id || r.sysId || 'in_memory_risk_001';
+    const profileId = r.profileSysId || 'in_memory_entity_001';
+    const profileName = r.entity || r.profileName || 'Default Entity';
+
+    this.riskRecord = {
+      sysId: riskId,
+      name: r.name || 'Unnamed Risk',
+      description: r.description || '',
+      profileSysId: profileId,
+      profileName,
+      citations: r.citations || ''
+    };
+
+    // 2. Initialize Assessment Instance
+    this.assessmentInstanceRecord = {
+      sysId: 'in_memory_instance_001',
+      riskSysId: riskId,
+      number: 'ASMT-INMEM-001'
+    };
+
+    // 3. Initialize Already Mapped Controls
+    if (Array.isArray(data.alreadyMappedControlIds)) {
+      data.alreadyMappedControlIds.forEach(id => this.alreadyMappedIds.add(id));
+    }
+
+    // 4. Initialize Entity Issues
+    const rawIssues = data.entityOpenIssues || data.issues || [];
+    this.entityIssues = rawIssues.map((iss: any, idx: number) => ({
+      number: iss.number || iss.issueNumber || `ISS-${idx + 1}`,
+      desc: iss.desc || iss.description || '',
+      state: iss.state || 'Open',
+      priority: iss.priority || 'Medium'
+    }));
+
+    // 5. Initialize Controls (for Risk-Control Mapping & Control Effectiveness)
+    const rawControls = data.controlsToAssess || data.controls || data.candidateControls || [];
+    rawControls.forEach((c: any, idx: number) => {
+      const ctlId = c.controlId || c.id || c.sysId || `ctl_${idx + 1}`;
+      const ctlName = c.controlName || c.name || `Control ${idx + 1}`;
+      const ctlDesc = c.description || c.desc || '';
+      const ctlCategory = c.category || 'General';
+
+      this.controlRecords.push({
+        sysId: ctlId,
+        name: ctlName,
+        description: ctlDesc,
+        category: ctlCategory,
+        profileSysId: profileId,
+        active: c.active !== false
+      });
+
+      // Prepare Control Test Evidence
+      const rawTests = c.tests || [];
+      const normalizedTests = rawTests.map((t: any, tIdx: number) => ({
+        sysId: t.sysId || `test_${ctlId}_${tIdx + 1}`,
+        number: t.number || t.testNumber || `CT-${tIdx + 1}`,
+        name: t.name || t.testName || `Test ${tIdx + 1}`,
+        state: t.state || 'Closed Complete',
+        effectiveness: t.effectiveness || (t.status === 'Passed' ? 'Effective' : (t.status === 'Failed' ? 'Ineffective' : 'none')),
+        status: t.status || (t.effectiveness === 'Effective' ? 'Passed' : 'In Progress'),
+        latestResult: t.latestResult || t.status || 'Satisfactory',
+        resultDate: t.resultDate || t.testDate || new Date().toISOString().substring(0, 10),
+        openIssues: (t.openIssues || []).map((oi: any, oIdx: number) => ({
+          sysId: oi.sysId || `oi_${oIdx + 1}`,
+          number: oi.number || oi.issueNumber || `OI-${oIdx + 1}`,
+          desc: oi.desc || oi.description || '',
+          state: oi.state || 'Open',
+          priority: oi.priority || 'Medium'
+        })),
+        closedIssues: t.closedIssues || 0
+      }));
+
+      const rawControlIssues = c.openIssues || [];
+      const normalizedControlIssues = rawControlIssues.map((ci: any, ciIdx: number) => ({
+        sysId: ci.sysId || `ci_${ctlId}_${ciIdx + 1}`,
+        number: ci.number || ci.issueNumber || `CI-${ciIdx + 1}`,
+        desc: ci.desc || ci.description || '',
+        state: ci.state || 'Open',
+        priority: ci.priority || 'High'
+      }));
+
+      this.controlEvidenceMap.set(ctlId, {
+        sysId: ctlId,
+        number: `CTL-${ctlId}`,
+        name: ctlName,
+        state: 'Active',
+        effectiveness: normalizedTests[0]?.effectiveness || 'none',
+        status: normalizedTests[0]?.status || 'Active',
+        latestResult: normalizedTests[0]?.latestResult,
+        resultDate: normalizedTests[0]?.resultDate,
+        openIssues: normalizedControlIssues,
+        closedIssues: 0
+      });
+      (this.controlEvidenceMap.get(ctlId) as any).tests = normalizedTests;
+
+      // Link control to assessment response row for Control Effectiveness
+      this.controlFactorRows.push({
+        sysId: `resp_ctl_${ctlId}`,
+        factorSysId: 'ctl_effectiveness_factor_001',
+        factorName: 'Design & Operating Effectiveness',
+        controlSysId: ctlId,
+        controlName: ctlName
+      });
+    });
+
+    // 6. Initialize Inherent Assessment Factors (Hierarchy & Flat supported)
+    const factorList: any[] = [];
+    if (data.assessment?.dimensions) {
+      const { impact, likelihood } = data.assessment.dimensions;
+      if (impact?.factors && Array.isArray(impact.factors)) {
+        impact.factors.forEach(f => factorList.push({ ...f, dimension: 'Impact' }));
+      }
+      if (likelihood?.factors && Array.isArray(likelihood.factors)) {
+        likelihood.factors.forEach(f => factorList.push({ ...f, dimension: 'Likelihood' }));
+      }
+    } else if (data.assessment?.factors && Array.isArray(data.assessment.factors)) {
+      factorList.push(...data.assessment.factors);
+    } else if (data.factors && Array.isArray(data.factors)) {
+      factorList.push(...data.factors);
+    }
+
+    // Default factors if none supplied in inherent mode
+    if (factorList.length === 0) {
+      factorList.push(
+        {
+          name: 'Likelihood',
+          guidance: 'Low (1), Moderate (2), High (3) based on historical frequency and probability.',
+          scale: ['Low', 'Moderate', 'High']
+        },
+        {
+          name: 'Impact',
+          guidance: 'Low (1), Moderate (2), High (3) based on financial, operational or reputational exposure.',
+          scale: ['Low', 'Moderate', 'High']
+        }
+      );
+    }
+
+    factorList.forEach((f: any, idx: number) => {
+      const fId = f.id || f.sysId || `fac_${idx + 1}`;
+      const fName = f.name || f.factorName || `Factor ${idx + 1}`;
+      const fDesc = f.description || f.factorDesc || `${f.dimension ? f.dimension + ': ' : ''}${fName}`;
+      const guidance = f.guidance || 'Standard Rubric';
+      const choiceList = f.scale || f.choiceList || ['Low', 'Moderate', 'High'];
+
+      // Build automatic choiceMap: label -> numeric score
+      const choiceMap: Record<string, number> = f.choiceMap || {};
+      if (Object.keys(choiceMap).length === 0) {
+        choiceList.forEach((label: string, cIdx: number) => {
+          choiceMap[label] = cIdx + 1;
+        });
+      }
+
+      this.inherentFactors.push({
+        sysId: `resp_inherent_${fId}`,
+        factorSysId: fId,
+        factorName: fName,
+        factorDesc: fDesc,
+        guidance,
+        choiceList,
+        choiceMap
+      });
+
+      // Populate evidence if attached directly to factor
+      if (f.evidence) {
+        if (f.evidence.historicalLossAmount !== undefined || f.evidence.lossEventCount !== undefined) {
+          this.financialEvents.push({
+            name: `${fName} Loss Incident`,
+            expected_loss: f.evidence.historicalLossAmount || 0,
+            impact: f.evidence.lossEventCount ? `${f.evidence.lossEventCount} event(s)` : 'Significant',
+            discovered_on: new Date().toISOString().substring(0, 10)
+          });
+        }
+        if (f.evidence.openAuditIssues !== undefined || f.evidence.regulatoryEnforcementActions !== undefined) {
+          const findings = f.evidence.openAuditIssues || 0;
+          for (let i = 0; i < findings; i++) {
+            this.grcIssues.push({
+              name: `Supervisory Audit Finding #${i + 1}`,
+              severity: 'Formal Finding',
+              remediation_status: 'Open'
+            });
+          }
+          if (f.evidence.regulatoryEnforcementActions) {
+            this.grcIssues.push({
+              name: `Formal Regulatory Enforcement Action`,
+              severity: 'Enforcement Action',
+              remediation_status: 'Under Investigation'
+            });
+          }
+        }
+        if (f.evidence.affectedCustomers !== undefined || f.evidence.incidentCount !== undefined) {
+          this.incidents.push({
+            name: `${fName} Customer Incident`,
+            incident_type: 'Operational Incident',
+            affected_records: f.evidence.affectedCustomers || 0,
+            impact: 'High',
+            state: 'Active'
+          });
+        }
+        if (f.evidence.mediaMentions !== undefined) {
+          this.externalEvents.push({
+            name: `${fName} External Press Coverage`,
+            type: 'Media Report',
+            impact: 'Reputational',
+            mentions: f.evidence.mediaMentions
+          });
+        }
+      }
+    });
+
+    // Top-level investigationEvidence override if present
+    if (data.investigationEvidence) {
+      if (data.investigationEvidence.financial?.events) {
+        this.financialEvents = data.investigationEvidence.financial.events;
+      }
+      if (data.investigationEvidence.regulatory?.exams) {
+        this.complianceExams = data.investigationEvidence.regulatory.exams;
+      }
+      if (data.investigationEvidence.regulatory?.issues) {
+        this.grcIssues = data.investigationEvidence.regulatory.issues;
+      }
+      if (data.investigationEvidence.customer?.incidents) {
+        this.incidents = data.investigationEvidence.customer.incidents;
+      }
+      if (data.investigationEvidence.reputational?.events) {
+        this.externalEvents = data.investigationEvidence.reputational.events;
+      }
+    }
+  }
+
+  // BaseGRCAdapter Metadata
+  getEntityLabel(): string {
+    return 'Entity';
+  }
+
+  getPlatformName(): string {
+    return 'in_memory';
+  }
+
+  // Read Operations
+  async getAllRisks(): Promise<Risk[]> {
+    return [this.riskRecord];
+  }
+
+  async getRisk(riskSysId: string): Promise<Risk | null> {
+    return this.riskRecord;
+  }
+
+  async getControlsForEntity(profileSysId: string): Promise<Control[]> {
+    return this.controlRecords;
+  }
+
+  async getAssessmentInstance(instanceSysId: string): Promise<AssessmentInstance | null> {
+    return this.assessmentInstanceRecord;
+  }
+
+  async getEntityIssues(profileSysId: string, riskSysId?: string): Promise<Array<{ desc: string; state: string; number?: string; priority?: string; isDirectLink?: boolean }>> {
+    return this.entityIssues.map(i => ({ ...i, isDirectLink: true }));
+  }
+
+  // Assessment & Factor Operations
+  async getControlFactorRows(instanceSysId: string): Promise<FactorResponse[]> {
+    return this.controlFactorRows;
+  }
+
+  async getAnswerableManualRows(instanceSysId: string): Promise<Factor[]> {
+    return this.inherentFactors;
+  }
+
+  async getFactorChoices(factorSysId: string): Promise<Factor | null> {
+    // If asking for a specific inherent factor
+    const inherent = this.inherentFactors.find(f => f.factorSysId === factorSysId || f.sysId === factorSysId);
+    if (inherent) return inherent;
+
+    // Otherwise return control effectiveness factor choices
+    const scale = this.rawData.ratingScale || ['Effective', 'Partially Effective', 'Ineffective', 'Not Assessed'];
+    const choiceMap: Record<string, number> = {};
+    scale.forEach((label, idx) => { choiceMap[label] = idx + 1; });
+
+    const guidance = typeof this.rawData.factorGuidance === 'string'
+      ? this.rawData.factorGuidance
+      : (this.rawData.factorGuidance?.guidance || this.rawData.guidance || 'Operating effectiveness based on test execution evidence and open issues.');
+
+    return {
+      sysId: factorSysId,
+      factorSysId,
+      factorName: 'Design & Operating Effectiveness',
+      factorDesc: 'Assessment of control mitigating performance.',
+      guidance,
+      choiceList: scale,
+      choiceMap
+    };
+  }
+
+  async getControlEvidence(controlSysId: string): Promise<TestEvidence> {
+    const evidence = this.controlEvidenceMap.get(controlSysId);
+    if (evidence) return evidence;
+    return {
+      sysId: controlSysId,
+      number: `CTL-${controlSysId}`,
+      name: 'Unknown Control',
+      state: 'Active',
+      effectiveness: 'none',
+      status: 'Active',
+      openIssues: [],
+      closedIssues: 0
+    };
+  }
+
+  // Memory-reuse & Prior Assessment methods
+  async getExistingRiskControlMappings(riskSysId: string): Promise<Set<string>> {
+    return this.alreadyMappedIds;
+  }
+
+  async getPriorClosedAssessment(riskSysId: string, currentInstanceSysId: string): Promise<{ sysId: string; number: string } | null> {
+    return null; // By default no prior closed assessment in fresh JSON
+  }
+
+  async getPriorControlAnswer(priorInstanceSysId: string, controlSysId: string, factorSysId: string): Promise<{
+    factorResponse: string | null;
+    qualativeResponse: number | null;
+    comments: string;
+    fingerprint: string | null;
+    ratingLabel: string;
+  } | null> {
+    return null;
+  }
+
+  // Inherent Evidence Discovery Methods
+  async getFinancialRiskEvents(riskSysId: string): Promise<any[]> {
+    return this.financialEvents;
+  }
+
+  async getComplianceExams(riskSysId: string): Promise<any[]> {
+    return this.complianceExams;
+  }
+
+  async getGrcIssues(riskSysId: string, examSysIds?: string[]): Promise<any[]> {
+    return this.grcIssues;
+  }
+
+  async getIncidents(riskSysId: string): Promise<any[]> {
+    return this.incidents;
+  }
+
+  async getExternalEvents(riskSysId: string): Promise<any[]> {
+    return this.externalEvents;
+  }
+
+  // Write Operations (Recorded in Memory)
+  async writeControlEffectiveness(
+    rowSysId: string,
+    score: number,
+    ratingLabel: string,
+    justification: string,
+    evidenceSummary: string,
+    auditTrail: string,
+    fingerprint: string
+  ): Promise<boolean> {
+    this.recordedWrites.controlEffectiveness.push({
+      rowSysId,
+      score,
+      ratingLabel,
+      justification,
+      evidenceSummary,
+      auditTrail,
+      fingerprint,
+      timestamp: new Date().toISOString()
+    });
+    return true;
+  }
+
+  async writeInherentFactor(
+    rowSysId: string,
+    score: number,
+    ratingLabel: string,
+    justification: string,
+    comment: string,
+    auditTrail: string
+  ): Promise<boolean> {
+    this.recordedWrites.inherentFactors.push({
+      rowSysId,
+      score,
+      ratingLabel,
+      justification,
+      comment,
+      auditTrail,
+      timestamp: new Date().toISOString()
+    });
+    return true;
+  }
+
+  async writeRiskControlMapping(
+    riskSysId: string,
+    matchedControls: Array<{ sysId: string; reason: string }>,
+    justification: string,
+    gaps: string,
+    recommendations: string
+  ): Promise<boolean> {
+    this.recordedWrites.riskControlMappings.push({
+      riskSysId,
+      matchedControls,
+      justification,
+      gaps,
+      recommendations,
+      timestamp: new Date().toISOString()
+    });
+    return true;
+  }
+
+  async writeFailure(rowSysId: string, reason: string): Promise<void> {
+    this.recordedWrites.failures.push({ rowSysId, reason, timestamp: new Date().toISOString() });
+  }
+
+  async writeRiskMappingSummary(riskSysId: string, narrative: string): Promise<boolean> {
+    this.recordedWrites.riskMappingSummary = narrative;
+    return true;
+  }
+
+  async writeInherentJustificationSummary(instanceSysId: string, summary: string): Promise<boolean> {
+    this.recordedWrites.inherentSummary = summary;
+    return true;
+  }
+
+  async writeObservabilityTrace(traceData: any): Promise<boolean> {
+    this.recordedWrites.traces.push(traceData);
+    return true;
+  }
+
+  async getInstanceJustificationContext(instanceSysId: string): Promise<any> {
+    return {
+      inherentJustification: this.recordedWrites.inherentSummary || '',
+      controlJustification: this.recordedWrites.controlSummary || ''
+    };
+  }
+}
+
