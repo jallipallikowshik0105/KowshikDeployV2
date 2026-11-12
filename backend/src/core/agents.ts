@@ -602,13 +602,20 @@ export class ControlEffectivenessAgent {
         }
       }
 
-      // Determine overall rating from score ratio
+      // Determine overall rating from factor ratings and score ratio
       let overallRating = 'Partially Effective';
-      if (maxPossibleScore > minPossibleScore) {
+      const allIneffective = factorItems.length > 0 && factorItems.every(f => (f.rating || '').toLowerCase().includes('ineffect'));
+      const allEffective = factorItems.length > 0 && factorItems.every(f => (f.rating || '').toLowerCase() === 'effective');
+
+      if (allIneffective) {
+        overallRating = 'Ineffective';
+      } else if (allEffective) {
+        overallRating = 'Effective';
+      } else if (maxPossibleScore > minPossibleScore) {
         const ratio = (overallScore - minPossibleScore) / (maxPossibleScore - minPossibleScore);
         if (ratio >= 0.75) {
           overallRating = 'Effective';
-        } else if (ratio <= 0.25) {
+        } else if (ratio <= 0.35) {
           overallRating = 'Ineffective';
         } else {
           overallRating = 'Partially Effective';

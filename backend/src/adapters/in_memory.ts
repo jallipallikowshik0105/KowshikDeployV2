@@ -104,6 +104,39 @@ export interface InMemoryAgentPayload {
   guidance?: string;
 }
 
+export function buildControlChoiceMap(scale: string[]): Record<string, number> {
+  const choiceMap: Record<string, number> = {};
+  if (!scale || scale.length === 0) return { Effective: 3, 'Partially Effective': 2, Ineffective: 1 };
+
+  const first = (scale[0] || '').toLowerCase().trim();
+  const last = (scale[scale.length - 1] || '').toLowerCase().trim();
+
+  const firstIsGood = first.includes('effect') && !first.includes('ineffect') && !first.includes('partial');
+  const lastIsBad = last.includes('ineffect') || last.includes('fail') || last.includes('poor') || last.includes('unsatisfactory');
+  const firstIsBad = first.includes('ineffect') || first.includes('fail') || first.includes('poor') || first.includes('unsatisfactory');
+  const lastIsGood = last.includes('effect') && !last.includes('ineffect') && !last.includes('partial');
+
+  if (firstIsGood || lastIsBad) {
+    // Best -> Worst: e.g. ['Effective', 'Needs Improvement', 'Ineffective']
+    const len = scale.length;
+    scale.forEach((label, idx) => {
+      choiceMap[label] = len - idx;
+    });
+  } else if (firstIsBad || lastIsGood) {
+    // Worst -> Best: e.g. ['Ineffective', 'Needs Improvement', 'Effective']
+    scale.forEach((label, idx) => {
+      choiceMap[label] = idx + 1;
+    });
+  } else {
+    // Default Best -> Worst
+    const len = scale.length;
+    scale.forEach((label, idx) => {
+      choiceMap[label] = len - idx;
+    });
+  }
+  return choiceMap;
+}
+
 export class InMemoryAdapter extends BaseGRCAdapter {
   private riskRecord!: Risk;
   private assessmentInstanceRecord!: AssessmentInstance;
@@ -192,10 +225,9 @@ export class InMemoryAdapter extends BaseGRCAdapter {
         const fDesc = cf.description || cf.factorDesc || fName;
         const guidance = cf.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
         const scale = cf.scale || cf.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
-        const choiceMap: Record<string, number> = cf.choiceMap || {};
-        if (Object.keys(choiceMap).length === 0) {
-          scale.forEach((label: string, sIdx: number) => { choiceMap[label] = sIdx + 1; });
-        }
+        const choiceMap: Record<string, number> = cf.choiceMap && Object.keys(cf.choiceMap).length > 0
+          ? cf.choiceMap
+          : buildControlChoiceMap(scale);
         const factorObj: Factor = {
           sysId: fId,
           factorSysId: fId,
@@ -210,8 +242,7 @@ export class InMemoryAdapter extends BaseGRCAdapter {
       });
     } else {
       const scale = data.ratingScale || ['Effective', 'Partially Effective', 'Ineffective', 'Not Assessed'];
-      const choiceMap: Record<string, number> = {};
-      scale.forEach((label, idx) => { choiceMap[label] = idx + 1; });
+      const choiceMap: Record<string, number> = buildControlChoiceMap(scale);
       const guidance = typeof data.factorGuidance === 'string'
         ? data.factorGuidance
         : (data.factorGuidance?.guidance || data.guidance || 'Operating effectiveness based on test execution evidence and open issues.');
@@ -300,10 +331,9 @@ export class InMemoryAdapter extends BaseGRCAdapter {
           const fDesc = f.description || f.factorDesc || fName;
           const guidance = f.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
           const scale = f.scale || f.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
-          const choiceMap: Record<string, number> = f.choiceMap || {};
-          if (Object.keys(choiceMap).length === 0) {
-            scale.forEach((label: string, sIdx: number) => { choiceMap[label] = sIdx + 1; });
-          }
+          const choiceMap: Record<string, number> = f.choiceMap && Object.keys(f.choiceMap).length > 0
+            ? f.choiceMap
+            : buildControlChoiceMap(scale);
           const factorObj: Factor = {
             sysId: fId,
             factorSysId: fId,
