@@ -348,7 +348,7 @@ app.post('/api/run-agent', async (req, res) => {
   const platform = isDirectData ? (req.body.platform || 'in_memory') : req.body.platform;
   const agent = req.body.agent;
   const targetId = isDirectData
-    ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || 'in_memory_target')
+    ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || `in_memory_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`)
     : req.body.targetId;
 
   const instanceId = req.instanceId; // ✅ From isolation middleware

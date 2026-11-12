@@ -109,6 +109,7 @@ export class InMemoryAdapter extends BaseGRCAdapter {
   private assessmentInstanceRecord!: AssessmentInstance;
   private controlRecords: Control[] = [];
   private controlEvidenceMap = new Map<string, TestEvidence>();
+  private factorEvidenceMap = new Map<string, TestEvidence>();
   private inherentFactors: Factor[] = [];
   private controlFactorRows: FactorResponse[] = [];
   private factorChoiceMap = new Map<string, Factor>();
@@ -321,9 +322,12 @@ export class InMemoryAdapter extends BaseGRCAdapter {
 
           // Ingest factor-level control test evidence
           const testData = f.controlTest || f.evidence || f.test;
+          const factorTests: any[] = [];
+          const factorIssues: any[] = [];
+
           if (testData) {
             if (testData.status || testData.effectiveness || testData.result) {
-              normalizedTests.push({
+              const testItem = {
                 sysId: `test_${fId}`,
                 number: testData.testNumber || testData.number || `CT-${fId}`,
                 name: testData.testName || testData.name || `${fName} Test`,
@@ -340,20 +344,40 @@ export class InMemoryAdapter extends BaseGRCAdapter {
                   priority: oi.priority || 'Medium'
                 })),
                 closedIssues: 0
-              });
+              };
+              factorTests.push(testItem);
+              normalizedTests.push(testItem);
             }
             if (Array.isArray(testData.openIssues)) {
               testData.openIssues.forEach((oi: any, oiIdx: number) => {
-                normalizedControlIssues.push({
+                const issueItem = {
                   sysId: `ci_${fId}_${oiIdx + 1}`,
                   number: oi.number || oi.issueNumber || `CI-${oiIdx + 1}`,
                   desc: oi.desc || oi.description || '',
                   state: 'Open',
                   priority: oi.priority || 'High'
-                });
+                };
+                factorIssues.push(issueItem);
+                normalizedControlIssues.push(issueItem);
               });
             }
           }
+
+          // Factor-isolated evidence map entry
+          const factorEvidence: TestEvidence = {
+            sysId: ctlId,
+            number: `CTL-${ctlId}`,
+            name: `${ctlName} [${fName}]`,
+            state: 'Active',
+            effectiveness: factorTests[0]?.effectiveness || 'none',
+            status: factorTests[0]?.status || 'Active',
+            latestResult: factorTests[0]?.latestResult,
+            resultDate: factorTests[0]?.resultDate,
+            openIssues: factorIssues,
+            closedIssues: 0
+          };
+          (factorEvidence as any).tests = factorTests;
+          this.factorEvidenceMap.set(`${ctlId}___${fId}`, factorEvidence);
         });
       } else {
         // Fall back to defaultControlFactors
@@ -572,7 +596,12 @@ export class InMemoryAdapter extends BaseGRCAdapter {
     };
   }
 
-  async getControlEvidence(controlSysId: string): Promise<TestEvidence> {
+  async getControlEvidence(controlSysId: string, factorSysId?: string): Promise<TestEvidence> {
+    if (factorSysId) {
+      const fKey = `${controlSysId}___${factorSysId}`;
+      const fEvidence = this.factorEvidenceMap.get(fKey);
+      if (fEvidence) return fEvidence;
+    }
     const evidence = this.controlEvidenceMap.get(controlSysId);
     if (evidence) return evidence;
     return {

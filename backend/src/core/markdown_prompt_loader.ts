@@ -197,23 +197,29 @@ export class MarkdownPromptLoader {
     profileName: string;
     controlName: string;
     choiceStr: string;
+    factorName?: string;
+    factorGuidance?: string;
   }): string {
+    const factorLine = params.factorName ? `FACTOR BEING ASSESSED: ${params.factorName}` : '';
+    const guidanceLine = params.factorGuidance ? `FACTOR GUIDANCE: ${params.factorGuidance}` : '';
     return [
-      'You are assessing the OPERATING effectiveness of ONE control against a risk.',
+      `You are assessing ${params.factorName ? `the "${params.factorName}" factor for` : 'the effectiveness of'} ONE control against a risk.`,
       '',
       `RISK: ${params.riskName}`,
       `Description: ${params.riskDesc || 'N/A'}`,
       `${params.entityLabel}: ${params.profileName}`,
       `CONTROL: ${params.controlName}`,
+      factorLine,
+      guidanceLine,
       '',
-      `Valid ratings for this control: ${params.choiceStr}`,
+      `Valid ratings for this factor: ${params.choiceStr}`,
       '',
       'You do NOT have any evidence yet — use available tools to gather evidence before deciding.',
       '',
       this.getControlEffectivenessMethodology(),
       '',
       'When ready, call submit_assessment with final rating and justification.'
-    ].join('\n');
+    ].filter(Boolean).join('\n');
   }
 
   // ==========================================================================

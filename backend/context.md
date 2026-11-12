@@ -403,33 +403,53 @@ You can define factors for controls in two ways:
 
 ## Output JSON Schema (`control-effectiveness`)
 
+When evaluated, each factor is investigated based on its dedicated evidence (e.g. Design Test vs Operating Test). The agent sums both factor scores to provide the **`overallScore`** and derives the **`overallRating`** for each control:
+
 ```json
 {
   "success": true,
   "agent": "control-effectiveness",
   "result": {
     "success": true,
-    "message": "Processed 2 control assessment(s).",
+    "message": "Processed 1 control(s) across 2 factor(s). Overall control score(s): Dual Authorization for High-Value Wire Transfers=3 (Partially Effective).",
+    "controls": [
+      {
+        "control": "Dual Authorization for High-Value Wire Transfers",
+        "controlSysId": "CTL-001",
+        "overallScore": 3,
+        "overallRating": "Partially Effective",
+        "maxPossibleScore": 5,
+        "minPossibleScore": 2,
+        "scoreBreakdown": "Control Design: 2 (Effective) + Operating Effectiveness: 1 (Ineffective) = 3 (out of 5)",
+        "overallJustification": "Overall control effectiveness score is 3 (Partially Effective), calculated from the sum of assessed factors: Control Design: 2 (Effective) + Operating Effectiveness: 1 (Ineffective) = 3 (out of 5).\n• Control Design assessed as Effective (score: 2).\n• Operating Effectiveness assessed as Ineffective (score: 1).",
+        "factors": [
+          {
+            "factor": "Control Design",
+            "factorSysId": "FAC-CTL-DESIGN",
+            "rating": "Effective",
+            "score": 2,
+            "justification": "Control design test CT-DES-01 validated that dual authorization policy is mandated with clear segregation of duties above $50k. Architecture prevents single-user bypass."
+          },
+          {
+            "factor": "Operating Effectiveness",
+            "factorSysId": "FAC-CTL-OPERATING",
+            "rating": "Ineffective",
+            "score": 1,
+            "justification": "Operating sample test CT-OPE-01 failed. Additionally, open High-priority issue ISS-102 documents that secondary approvals were bypassed during month-end spikes, confirming empirical operational breakdown."
+          }
+        ],
+        "action": "assessed",
+        "verified": true,
+        "readOnly": false
+      }
+    ],
     "details": [
       {
         "control": "Dual Authorization for High-Value Wire Transfers",
-        "action": "assessed",
-        "rating": "Effective",
-        "score": 1,
-        "justification": "Control test CT-2026-01 completed with 'Passed' status and 0 exceptions across 45 sampled items. There are zero open issues associated with this control.",
-        "summary": "🔍 EMA INVESTIGATION — Control Effectiveness Assessment\n\nRating: Effective\nConfidence: Grounded...",
-        "auditTrail": "HTML audit card showing tools called (get_control_details → get_test_evidence → get_associated_issues)...",
-        "verified": true
-      },
-      {
-        "control": "Daily SWIFT Ledger Reconciliation",
-        "action": "assessed",
-        "rating": "Ineffective",
-        "score": 3,
-        "justification": "Control test CT-2026-02 failed with 4 sample exceptions out of 30 items. Additionally, open High-priority issue ISS-991 identifies unreconciled settlement breaks exceeding 48 hours without supervisory escalation.",
-        "summary": "🔍 EMA INVESTIGATION — Control Effectiveness Assessment\n\nRating: Ineffective\nConfidence: Grounded...",
-        "auditTrail": "HTML audit card...",
-        "verified": true
+        "controlSysId": "CTL-001",
+        "overallScore": 3,
+        "overallRating": "Partially Effective",
+        "factors": [ ... ]
       }
     ]
   }

@@ -24,7 +24,7 @@ export abstract class BaseGRCAdapter {
   abstract getControlFactorRows(instanceSysId: string): Promise<FactorResponse[]>;
   abstract getAnswerableManualRows(instanceSysId: string): Promise<Factor[]>;
   abstract getFactorChoices(factorSysId: string): Promise<Factor | null>;
-  abstract getControlEvidence(controlSysId: string): Promise<TestEvidence>;
+  abstract getControlEvidence(controlSysId: string, factorSysId?: string): Promise<TestEvidence>;
   
   // Prior Assessment Retrieval
   abstract getPriorClosedAssessment(riskSysId: string, currentInstanceSysId: string): Promise<{ sysId: string; number: string } | null>;

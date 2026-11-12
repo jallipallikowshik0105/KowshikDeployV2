@@ -209,7 +209,7 @@ export class ControlEffectivenessAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
-  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; readOnly?: boolean }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });
@@ -248,7 +248,8 @@ export class ControlEffectivenessAgent {
 
     for (const row of rows) {
       if (!row.controlSysId) continue;
-      const evidence = await this.adapter.getControlEvidence(row.controlSysId);
+      const factorDetails = await this.adapter.getFactorChoices(row.factorSysId);
+      const evidence = await this.adapter.getControlEvidence(row.controlSysId, row.factorSysId);
       const fingerprint = buildEvidenceFingerprint(evidence);
 
       // Check if we can carry forward a prior closed answer
@@ -276,6 +277,9 @@ export class ControlEffectivenessAgent {
           }
           results.push({
             control: row.controlName,
+            controlSysId: row.controlSysId,
+            factor: row.factorName || factorDetails?.factorName || 'Operating Effectiveness',
+            factorSysId: row.factorSysId,
             action: isReadOnly ? 'copied (dry-run)' : 'copied',
             rating: prior.ratingLabel,
             score: carriedScore,
@@ -288,19 +292,13 @@ export class ControlEffectivenessAgent {
         }
       }
 
-      // Fetch the rating scale up front. Previously this was only fetched after the
-      // LLM call, purely to resolve the model's answer to a score — meaning the model
-      // was never actually told what the valid options were for that specific control
-      // before answering, and multiple controls in the same batch could belong to
-      // different factors with different scales without the prompt ever saying so.
-      const factorDetails = await this.adapter.getFactorChoices(row.factorSysId);
-
       // If no match, queue for live AI assessment
       toAssess.push({
         rowSysId: row.sysId,
         controlSysId: row.controlSysId,
         controlName: row.controlName,
         factorSysId: row.factorSysId,
+        factorName: row.factorName || factorDetails?.factorName,
         evidence,
         fingerprint,
         factorDetails
@@ -497,6 +495,9 @@ export class ControlEffectivenessAgent {
 
           results.push({
             control: item.controlName,
+            controlSysId: item.controlSysId,
+            factor: item.factorName || item.factorDetails?.factorName || 'Operating Effectiveness',
+            factorSysId: item.factorSysId,
             action: isReadOnly ? 'evaluated (dry-run)' : 'assessed',
             rating: draft.rating,
             score: draft.score,
@@ -560,13 +561,101 @@ export class ControlEffectivenessAgent {
       }
     }
 
+    // ── Group results by control, sum factor scores, and calculate overall score ──
+    const controlGroups = new Map<string, any[]>();
+    for (const r of results) {
+      const key = r.controlSysId || r.control;
+      if (!controlGroups.has(key)) controlGroups.set(key, []);
+      controlGroups.get(key)!.push(r);
+    }
+
+    const controlsOutput: any[] = [];
+    for (const [key, factorItems] of controlGroups.entries()) {
+      const ctrlName = factorItems[0]?.control || key;
+      const ctrlSysId = factorItems[0]?.controlSysId || key;
+      const validFactorScores = factorItems.filter(f => typeof f.score === 'number');
+
+      // Sum all factor scores for this control
+      const overallScore = validFactorScores.reduce((sum, f) => sum + f.score, 0);
+
+      // Calculate max and min possible scores across factors
+      let maxPossibleScore = 0;
+      let minPossibleScore = 0;
+      for (const fi of factorItems) {
+        let foundFactor = false;
+        if (fi.factorSysId) {
+          try {
+            const factorObj = await this.adapter.getFactorChoices(fi.factorSysId);
+            if (factorObj?.choiceMap) {
+              const scores = Object.values(factorObj.choiceMap);
+              if (scores.length > 0) {
+                maxPossibleScore += Math.max(...scores);
+                minPossibleScore += Math.min(...scores);
+                foundFactor = true;
+              }
+            }
+          } catch (_) { /* fallback below */ }
+        }
+        if (!foundFactor) {
+          maxPossibleScore += 3;
+          minPossibleScore += 1;
+        }
+      }
+
+      // Determine overall rating from score ratio
+      let overallRating = 'Partially Effective';
+      if (maxPossibleScore > minPossibleScore) {
+        const ratio = (overallScore - minPossibleScore) / (maxPossibleScore - minPossibleScore);
+        if (ratio >= 0.75) {
+          overallRating = 'Effective';
+        } else if (ratio <= 0.25) {
+          overallRating = 'Ineffective';
+        } else {
+          overallRating = 'Partially Effective';
+        }
+      } else if (factorItems.length === 1 && factorItems[0].rating) {
+        overallRating = factorItems[0].rating;
+      }
+
+      const scoreBreakdown = factorItems
+        .map(f => `${f.factor}: ${f.score} (${f.rating})`)
+        .join(' + ') + ` = ${overallScore} (out of ${maxPossibleScore})`;
+
+      const overallJustification = factorItems.length > 1
+        ? `Overall control effectiveness score is ${overallScore} (${overallRating}), calculated from the sum of assessed factors: ${scoreBreakdown}.\n${factorItems.map(f => `• ${f.factor} assessed as ${f.rating} (score: ${f.score}).`).join('\n')}`
+        : (factorItems[0]?.justification || '');
+
+      controlsOutput.push({
+        control: ctrlName,
+        controlSysId: ctrlSysId,
+        overallScore,
+        overallRating,
+        maxPossibleScore,
+        minPossibleScore,
+        scoreBreakdown,
+        overallJustification,
+        factors: factorItems.map(f => ({
+          factor: f.factor,
+          factorSysId: f.factorSysId,
+          rating: f.rating,
+          score: f.score,
+          justification: f.justification
+        })),
+        action: factorItems.every(f => f.action !== 'failed') ? (isReadOnly ? 'evaluated (dry-run)' : 'assessed') : 'partial',
+        verified: factorItems.every(f => f.verified !== false),
+        readOnly: isReadOnly
+      });
+    }
+
     return {
       success: true,
       readOnly: isReadOnly,
       message: isReadOnly
-        ? `Evaluated ${results.length} control assessment(s) in read-only mode (no source mutations).`
-        : `Processed ${results.length} control assessment(s).`,
-      details: results
+        ? `Evaluated ${controlsOutput.length} control(s) across ${results.length} factor(s) in read-only mode (no source mutations).`
+        : `Processed ${controlsOutput.length} control(s) across ${results.length} factor(s). Overall control score(s): ${controlsOutput.map(c => `${c.control}=${c.overallScore} (${c.overallRating})`).join(', ')}.`,
+      controls: controlsOutput,
+      details: controlsOutput,
+      factorResults: results
     };
   }
 
@@ -732,7 +821,8 @@ export class ControlEffectivenessAgent {
         ? controlOpenIssues.map((oi: any) => oi.desc || oi.number).join('; ')
         : 'none open';
       const choiceStr = Object.keys(item.factorDetails.choiceMap).join(', ');
-      return `[${idx + 1}] CONTROL: ${item.controlName}\n    Valid ratings: ${choiceStr}\n    Test evidence: ${testSummary}\n    Open issues: ${issueSummary}\n    DRAFT RATING: ${d.rating}\n    DRAFT JUSTIFICATION: ${d.justification}`;
+      const factorLabel = item.factorName || item.factorDetails?.factorName || 'Factor';
+      return `[${idx + 1}] CONTROL: ${item.controlName} | FACTOR: ${factorLabel}\n    Valid ratings: ${choiceStr}\n    Test evidence: ${testSummary}\n    Open issues: ${issueSummary}\n    DRAFT RATING: ${d.rating}\n    DRAFT JUSTIFICATION: ${d.justification}`;
     }).join('\n\n');
 
     const prompt = [
@@ -854,11 +944,16 @@ export class ControlEffectivenessAgent {
     const executeTool = async (name: string, _args: any): Promise<any> => {
       switch (name) {
         case 'get_control_details':
-          return { name: item.controlName, description: item.evidence.latestResult || 'N/A' };
+          return {
+            name: item.controlName,
+            factor: item.factorName || item.factorDetails?.factorName,
+            description: item.evidence.latestResult || 'N/A'
+          };
         case 'get_test_evidence': {
           const tests: any[] = item.evidence.tests || [];
-          if (tests.length === 0) return { tests: [], note: 'No control tests recorded for this control.' };
+          if (tests.length === 0) return { tests: [], note: `No control tests recorded for ${item.factorName || item.factorDetails?.factorName || 'this factor'}.` };
           return {
+            factor: item.factorName || item.factorDetails?.factorName,
             tests: tests.map((t: any) => ({
               name: t.name,
               number: t.number,
@@ -897,7 +992,9 @@ export class ControlEffectivenessAgent {
       entityLabel,
       profileName: risk.profileName,
       controlName: item.controlName,
-      choiceStr
+      choiceStr,
+      factorName: item.factorName || item.factorDetails?.factorName,
+      factorGuidance: item.factorDetails?.guidance
     });
 
     tracer.log('REQUEST', {
@@ -978,7 +1075,7 @@ export class InherentAssessmentAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
-  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; readOnly?: boolean }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });
