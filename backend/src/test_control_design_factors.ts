@@ -149,10 +149,7 @@ async function testControlDesignFactors() {
 
   const adapter2 = new ReviewedInputAdapter(reviewedPayload);
   const agent2 = new ControlEffectivenessAgent(adapter2, llm);
-  const result2 = await agent2.execute('target-control-instance-002', {
-    execution_mode: 'reviewed_input_only',
-    ...reviewedPayload
-  });
+  const result2: any = await agent2.execute('target-control-instance-002', reviewedPayload);
 
   console.log('Result 2 (Reviewed Input Only):');
   console.log('  Success:', result2.success);
