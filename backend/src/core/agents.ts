@@ -380,10 +380,11 @@ export class ControlEffectivenessAgent {
     }
 
     const summaryNarrative = `Control effectiveness evaluation completed in reviewed input mode across ${results.length} control task(s).`;
-    await this.adapter.writeInstanceNarratives(instanceSysId, summaryNarrative, summaryNarrative);
+    await (this.adapter as any).writeInstanceNarratives?.(instanceSysId, summaryNarrative, summaryNarrative);
 
     return {
       success: true,
+      message: summaryNarrative,
       execution_mode: 'reviewed_input_only',
       snapshot_id: typeof adapterAny.getSnapshotId === 'function' ? adapterAny.getSnapshotId() : (options?.snapshot_id || ''),
       snapshot_sha256: typeof adapterAny.getSnapshotSha256 === 'function' ? adapterAny.getSnapshotSha256() : (options?.snapshot_sha256 || ''),
@@ -1462,6 +1463,7 @@ export class InherentAssessmentAgent {
 
     return {
       success: true,
+      message: summaryNarrative,
       execution_mode: 'reviewed_input_only',
       snapshot_id: typeof adapterAny.getSnapshotId === 'function' ? adapterAny.getSnapshotId() : (options?.snapshot_id || ''),
       snapshot_sha256: typeof adapterAny.getSnapshotSha256 === 'function' ? adapterAny.getSnapshotSha256() : (options?.snapshot_sha256 || ''),

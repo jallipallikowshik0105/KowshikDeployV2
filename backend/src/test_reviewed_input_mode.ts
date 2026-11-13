@@ -144,10 +144,7 @@ async function runTests() {
 
   const inherentAdapter = new ReviewedInputAdapter(inherentPayload);
   const inherentAgent = new InherentAssessmentAgent(inherentAdapter, llm);
-  const inherentResult: any = await inherentAgent.execute('resolved-assessment-instance-id', {
-    execution_mode: 'reviewed_input_only',
-    ...inherentPayload
-  });
+  const inherentResult: any = await inherentAgent.execute('resolved-assessment-instance-id', inherentPayload);
 
   console.log('✅ Inherent Assessment (Reviewed Input Only) Result:');
   console.log('  Success:', inherentResult.success);
@@ -268,10 +265,7 @@ async function runTests() {
 
   const controlAdapter = new ReviewedInputAdapter(controlPayload);
   const controlAgent = new ControlEffectivenessAgent(controlAdapter, llm);
-  const controlResult: any = await controlAgent.execute('resolved-control-assessment-id', {
-    execution_mode: 'reviewed_input_only',
-    ...controlPayload
-  });
+  const controlResult: any = await controlAgent.execute('resolved-control-assessment-id', controlPayload);
 
   console.log('✅ Control Effectiveness (Reviewed Input Only) Result:');
   console.log('  Success:', controlResult.success);

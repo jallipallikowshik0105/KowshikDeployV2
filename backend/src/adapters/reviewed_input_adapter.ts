@@ -495,6 +495,16 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
     return true;
   }
 
+  async writeRiskControlMapping(
+    _riskSysId: string,
+    _matchedControls: Array<{ sysId: string; reason: string }>,
+    _justification: string,
+    _gaps: string,
+    _recommendations: string
+  ): Promise<boolean> {
+    return true;
+  }
+
   async writeInstanceNarratives(_instanceSysId: string, _controlNarrative: string, _residualNarrative: string): Promise<boolean> {
     return true;
   }
