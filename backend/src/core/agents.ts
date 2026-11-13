@@ -224,9 +224,28 @@ export class ControlEffectivenessAgent {
       description: options?.risk?.description || ''
     };
 
-    const tasks: any[] = typeof adapterAny.getControlTasks === 'function'
+    const rawTasks: any[] = typeof adapterAny.getControlTasks === 'function'
       ? adapterAny.getControlTasks()
       : (options?.control_tasks || []);
+
+    const tasks: any[] = [];
+    for (const t of rawTasks) {
+      if (Array.isArray(t.factors) && t.factors.length > 0) {
+        for (const f of t.factors) {
+          tasks.push({
+            ...f,
+            control_id: f.control_id || t.control_id,
+            control_num: f.control_num || t.control_num,
+            control_name: f.control_name || t.control_name,
+            control_type: f.control_type || t.control_type,
+            control_owner: f.control_owner || t.control_owner,
+            control_description: f.control_description || t.control_description
+          });
+        }
+      } else {
+        tasks.push(t);
+      }
+    }
 
     if (tasks.length === 0) {
       return {
@@ -348,8 +367,13 @@ export class ControlEffectivenessAgent {
         const match = validBands.find((b: string) => b.toLowerCase() === (finalRating || '').toLowerCase());
         finalRating = match || validBands[0];
       }
+      const isAscending = validBands[0]?.toLowerCase().includes('ineffect') ||
+                          validBands[0]?.toLowerCase().includes('weak') ||
+                          validBands[0]?.toLowerCase().includes('poor') ||
+                          validBands[0]?.toLowerCase().includes('fail');
       const bandIdx = validBands.indexOf(finalRating);
-      const finalScore = evaluation.score || (validBands.length - bandIdx);
+      const calculatedScore = isAscending ? (bandIdx + 1) : (validBands.length - bandIdx);
+      const finalScore = evaluation.score || calculatedScore;
 
       const citedIds = Array.isArray(evaluation.cited_evidence_ids)
         ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))
@@ -385,6 +409,45 @@ export class ControlEffectivenessAgent {
       tracer?.log('RESULT', { control: task.control_name, rating: finalRating, score: finalScore });
     }
 
+    // Group factor results by control
+    const controlGroups = new Map<string, any[]>();
+    for (const r of results) {
+      const key = r.control_id || r.control_name;
+      if (!controlGroups.has(key)) controlGroups.set(key, []);
+      controlGroups.get(key)!.push(r);
+    }
+
+    const controlsSummary: any[] = [];
+    for (const [key, factorItems] of controlGroups.entries()) {
+      const ctrlName = factorItems[0]?.control_name || key;
+      const ctrlNum = factorItems[0]?.control_num || 'N/A';
+      const overallScore = factorItems.reduce((sum, f) => sum + (typeof f.score === 'number' ? f.score : 0), 0);
+      const maxPossibleScore = factorItems.length * 4;
+
+      let overallRating = 'Partially Effective';
+      const allIneffective = factorItems.every(f => (f.rating || '').toLowerCase().includes('ineffect'));
+      const allEffective = factorItems.every(f => (f.rating || '').toLowerCase() === 'effective');
+      if (allIneffective) {
+        overallRating = 'Ineffective';
+      } else if (allEffective) {
+        overallRating = 'Effective';
+      } else if (factorItems.some(f => (f.rating || '').toLowerCase().includes('largely')) && factorItems.every(f => !(f.rating || '').toLowerCase().includes('ineffect'))) {
+        overallRating = 'Largely Effective';
+      } else {
+        overallRating = 'Partially Effective';
+      }
+
+      controlsSummary.push({
+        control_id: key,
+        control_num: ctrlNum,
+        control_name: ctrlName,
+        overall_score: overallScore,
+        max_possible_score: maxPossibleScore,
+        overall_rating: overallRating,
+        factors: factorItems
+      });
+    }
+
     const summaryNarrative = `Control effectiveness evaluation completed in reviewed input mode across ${results.length} control task(s).`;
     await (this.adapter as any).writeInstanceNarratives?.(instanceSysId, summaryNarrative, summaryNarrative);
 
@@ -405,6 +468,7 @@ export class ControlEffectivenessAgent {
         name: risk.name,
         entity: risk.profileName
       },
+      controls: controlsSummary,
       results,
       details: results,
       summary_narrative: summaryNarrative,
@@ -1374,9 +1438,23 @@ export class InherentAssessmentAgent {
       description: options?.risk?.description || ''
     };
 
-    const tasks: any[] = typeof adapterAny.getInherentTasks === 'function'
+    const rawTasks: any[] = typeof adapterAny.getInherentTasks === 'function'
       ? adapterAny.getInherentTasks()
       : (options?.inherent_tasks || []);
+
+    const tasks: any[] = [];
+    for (const t of rawTasks) {
+      if (Array.isArray(t.factors) && t.factors.length > 0) {
+        for (const f of t.factors) {
+          tasks.push({
+            ...f,
+            dimension: f.dimension || t.dimension || t.name
+          });
+        }
+      } else {
+        tasks.push(t);
+      }
+    }
 
     if (tasks.length === 0) {
       return {
@@ -1490,8 +1568,11 @@ export class InherentAssessmentAgent {
         const match = validBands.find((b: string) => b.toLowerCase() === (finalRating || '').toLowerCase());
         finalRating = match || validBands[0];
       }
+      const isDescending = validBands[0]?.toLowerCase().includes('crit') ||
+                           validBands[0]?.toLowerCase().includes('high');
       const bandIdx = validBands.indexOf(finalRating);
-      const finalScore = evaluation.score || (bandIdx >= 0 ? bandIdx + 1 : 1);
+      const calculatedScore = isDescending ? (validBands.length - bandIdx) : (bandIdx + 1);
+      const finalScore = evaluation.score || (bandIdx >= 0 ? calculatedScore : 1);
 
       const citedIds = Array.isArray(evaluation.cited_evidence_ids)
         ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))

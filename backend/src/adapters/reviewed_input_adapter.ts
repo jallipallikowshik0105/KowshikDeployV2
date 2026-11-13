@@ -19,29 +19,34 @@ export interface ReviewedSource {
 }
 
 export interface InherentTask {
-  item_key: string;
-  factor_id: string;
-  factor_name: string;
-  scale: string;
-  guidance_bands: string[];
-  guidance: GuidanceBandItem[];
-  reviewed_sources: ReviewedSource[];
-  allowed_evidence_ids: string[];
+  item_key?: string;
+  factor_id?: string;
+  factor_name?: string;
+  dimension?: string;
+  scale?: string;
+  guidance_bands?: string[];
+  guidance?: GuidanceBandItem[];
+  reviewed_sources?: ReviewedSource[];
+  allowed_evidence_ids?: string[];
+  factors?: InherentTask[];
 }
 
 export interface ControlTask {
-  item_key: string;
-  control_id: string;
+  item_key?: string;
+  control_id?: string;
   control_num?: string;
-  control_name: string;
+  control_name?: string;
+  control_type?: string;
+  control_owner?: string;
   control_description?: string;
   factor_id?: string;
   factor_name?: string;
-  scale: string;
-  guidance_bands: string[];
-  guidance: GuidanceBandItem[];
-  reviewed_sources: ReviewedSource[];
-  allowed_evidence_ids: string[];
+  scale?: string;
+  guidance_bands?: string[];
+  guidance?: GuidanceBandItem[];
+  reviewed_sources?: ReviewedSource[];
+  allowed_evidence_ids?: string[];
+  factors?: ControlTask[];
 }
 
 export interface ReviewedInputPayload {
@@ -128,18 +133,35 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
       number: this.targetId.startsWith('ASMT') ? this.targetId : `ASMT-${this.targetId.substring(0, 12)}`
     };
 
-    // 3. Ingest Inherent Tasks
+    // 3. Ingest Inherent Tasks (support flat tasks and grouped { dimension, factors: [...] } tasks)
     if (Array.isArray(payload.inherent_tasks)) {
-      this.inherentTasks = payload.inherent_tasks;
+      const flatInherentTasks: InherentTask[] = [];
+      for (const t of (payload.inherent_tasks as any[])) {
+        if (Array.isArray(t.factors) && t.factors.length > 0) {
+          for (const f of t.factors) {
+            flatInherentTasks.push({
+              ...f,
+              dimension: f.dimension || t.dimension || t.name
+            });
+          }
+        } else {
+          flatInherentTasks.push(t);
+        }
+      }
+      this.inherentTasks = flatInherentTasks;
       this.inherentTasks.forEach((task, idx) => {
         const factorSysId = task.factor_id || `inh_fac_${idx + 1}`;
         const choiceList = task.guidance_bands && task.guidance_bands.length > 0
           ? task.guidance_bands
           : ['Low', 'Moderate', 'High', 'Critical'];
 
+        const isAscending = choiceList[0]?.toLowerCase().includes('low') ||
+                            choiceList[0]?.toLowerCase().includes('minor') ||
+                            choiceList[0]?.toLowerCase().includes('negligible');
+
         const choiceMap: Record<string, number> = {};
         choiceList.forEach((band, bIdx) => {
-          choiceMap[band] = bIdx + 1;
+          choiceMap[band] = isAscending ? (bIdx + 1) : (choiceList.length - bIdx);
         });
 
         const rubricText = (task.guidance || [])
@@ -161,9 +183,27 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
       });
     }
 
-    // 4. Ingest Control Tasks
+    // 4. Ingest Control Tasks (support flat tasks and grouped { control_id, ..., factors: [...] } tasks)
     if (Array.isArray(payload.control_tasks)) {
-      this.controlTasks = payload.control_tasks;
+      const flatControlTasks: ControlTask[] = [];
+      for (const t of (payload.control_tasks as any[])) {
+        if (Array.isArray(t.factors) && t.factors.length > 0) {
+          for (const f of t.factors) {
+            flatControlTasks.push({
+              ...f,
+              control_id: f.control_id || t.control_id,
+              control_num: f.control_num || t.control_num,
+              control_name: f.control_name || t.control_name,
+              control_type: f.control_type || t.control_type,
+              control_owner: f.control_owner || t.control_owner,
+              control_description: f.control_description || t.control_description
+            });
+          }
+        } else {
+          flatControlTasks.push(t);
+        }
+      }
+      this.controlTasks = flatControlTasks;
       this.controlTasks.forEach((task, idx) => {
         const ctlId = task.control_id || `ctl_${idx + 1}`;
         const isDesign = (task.factor_name || task.factor_id || '').toLowerCase().includes('design');
@@ -173,9 +213,14 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           ? task.guidance_bands
           : ['Effective', 'Partially Effective', 'Ineffective'];
 
+        const isAscending = choiceList[0]?.toLowerCase().includes('ineffect') ||
+                            choiceList[0]?.toLowerCase().includes('weak') ||
+                            choiceList[0]?.toLowerCase().includes('poor') ||
+                            choiceList[0]?.toLowerCase().includes('fail');
+
         const choiceMap: Record<string, number> = {};
         choiceList.forEach((band, bIdx) => {
-          choiceMap[band] = choiceList.length - bIdx; // Effective=3, Partially Effective=2, Ineffective=1
+          choiceMap[band] = isAscending ? (bIdx + 1) : (choiceList.length - bIdx);
         });
 
         const rubricText = (task.guidance || [])
