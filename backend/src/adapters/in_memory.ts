@@ -22,6 +22,9 @@ export interface InMemoryAgentPayload {
     active?: boolean;
     tests?: any[];
     openIssues?: any[];
+    factors?: any[];
+    controlTest?: any;
+    [key: string]: any;
   }>;
   candidateControls?: Array<any>;
   alreadyMappedControlIds?: string[];

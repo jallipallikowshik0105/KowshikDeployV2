@@ -419,7 +419,22 @@ export class ControlEffectivenessAgent {
     };
   }
 
-  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{
+    success: boolean;
+    message: string;
+    details: any[];
+    controls?: any[];
+    factorResults?: any[];
+    readOnly?: boolean;
+    results?: any[];
+    execution_mode?: string;
+    snapshot_id?: string;
+    snapshot_sha256?: string;
+    methodology_id?: string;
+    summary_narrative?: string;
+    audit_metadata?: any;
+    [key: string]: any;
+  }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });
@@ -1545,7 +1560,22 @@ export class InherentAssessmentAgent {
     };
   }
 
-  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
+  async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{
+    success: boolean;
+    message: string;
+    details: any[];
+    controls?: any[];
+    factorResults?: any[];
+    readOnly?: boolean;
+    results?: any[];
+    execution_mode?: string;
+    snapshot_id?: string;
+    snapshot_sha256?: string;
+    methodology_id?: string;
+    summary_narrative?: string;
+    audit_metadata?: any;
+    [key: string]: any;
+  }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });

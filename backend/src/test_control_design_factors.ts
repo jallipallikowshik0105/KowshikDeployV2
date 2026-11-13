@@ -3,7 +3,7 @@ import path from 'path';
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 import { InMemoryAdapter } from './adapters/in_memory';
-import { ReviewedInputAdapter } from './adapters/reviewed_input_adapter';
+import { ReviewedInputAdapter, ReviewedInputPayload } from './adapters/reviewed_input_adapter';
 import { GeminiLLMClient } from './llm/llm_client';
 import { ControlEffectivenessAgent } from './core/agents';
 
@@ -86,7 +86,7 @@ async function testControlDesignFactors() {
   // TEST 2: Reviewed Input Only Mode with Design Effectiveness Task
   // --------------------------------------------------------------------------
   console.log('\n--- [2/2] Reviewed Input Only Mode with Design Task ---');
-  const reviewedPayload = {
+  const reviewedPayload: ReviewedInputPayload = {
     sync: true,
     platform: 'servicenow',
     agent: 'control-effectiveness',
