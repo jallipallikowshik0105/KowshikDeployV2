@@ -167,12 +167,12 @@ export class InMemoryAdapter extends BaseGRCAdapter {
     controlSummary?: string;
     traces: any[];
   } = {
-    controlEffectiveness: [],
-    inherentFactors: [],
-    riskControlMappings: [],
-    failures: [],
-    traces: []
-  };
+      controlEffectiveness: [],
+      inherentFactors: [],
+      riskControlMappings: [],
+      failures: [],
+      traces: []
+    };
 
   constructor(private rawData: InMemoryAgentPayload) {
     super();
@@ -223,7 +223,10 @@ export class InMemoryAdapter extends BaseGRCAdapter {
         const fId = cf.id || cf.sysId || cf.factorSysId || `ctl_fac_${idx + 1}`;
         const fName = cf.name || cf.factorName || `Control Factor ${idx + 1}`;
         const fDesc = cf.description || cf.factorDesc || fName;
-        const guidance = cf.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
+        const isDesign = fName.toLowerCase().includes('design') || fId.toLowerCase().includes('design');
+        const guidance = cf.guidance || (isDesign
+          ? 'Effective: Control design adequately covers the risk mechanism on paper with segregation of duties; Ineffective: Control design has structural blindspots or policy gaps.'
+          : 'Operating effectiveness based on test execution evidence and open issues.');
         const scale = cf.scale || cf.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
         const choiceMap: Record<string, number> = cf.choiceMap && Object.keys(cf.choiceMap).length > 0
           ? cf.choiceMap
@@ -316,11 +319,13 @@ export class InMemoryAdapter extends BaseGRCAdapter {
         state: 'Active',
         effectiveness: normalizedTests[0]?.effectiveness || 'none',
         status: normalizedTests[0]?.status || 'Active',
-        latestResult: normalizedTests[0]?.latestResult,
+        latestResult: normalizedTests[0]?.latestResult || ctlDesc,
         resultDate: normalizedTests[0]?.resultDate,
         openIssues: normalizedControlIssues,
         closedIssues: 0
       });
+      (this.controlEvidenceMap.get(ctlId) as any).description = ctlDesc;
+      (this.controlEvidenceMap.get(ctlId) as any).category = ctlCategory;
       (this.controlEvidenceMap.get(ctlId) as any).tests = normalizedTests;
 
       // Link control to assessment response rows for Control Effectiveness
@@ -329,7 +334,10 @@ export class InMemoryAdapter extends BaseGRCAdapter {
           const fId = f.id || f.sysId || `fac_${ctlId}_${fIdx + 1}`;
           const fName = f.name || f.factorName || `Factor ${fIdx + 1}`;
           const fDesc = f.description || f.factorDesc || fName;
-          const guidance = f.guidance || 'Operating effectiveness based on test execution evidence and open issues.';
+          const isDesign = fName.toLowerCase().includes('design') || fId.toLowerCase().includes('design');
+          const guidance = f.guidance || (isDesign
+            ? 'Effective: Control design adequately covers the risk mechanism on paper with segregation of duties; Ineffective: Control design has structural blindspots or policy gaps.'
+            : 'Operating effectiveness based on test execution evidence and open issues.');
           const scale = f.scale || f.choiceList || ['Effective', 'Partially Effective', 'Ineffective'];
           const choiceMap: Record<string, number> = f.choiceMap && Object.keys(f.choiceMap).length > 0
             ? f.choiceMap
@@ -357,13 +365,14 @@ export class InMemoryAdapter extends BaseGRCAdapter {
           const testData = f.controlTest || f.evidence || f.test;
           const factorTests: any[] = [];
           const factorIssues: any[] = [];
+          const designNotes = testData?.notes || testData?.designNotes || testData?.description || f.notes || null;
 
           if (testData) {
             const rawFactorOpenIssues = Array.isArray(testData.openIssues)
               ? testData.openIssues
               : (testData.openIssues && typeof testData.openIssues === 'object' ? [testData.openIssues] : []);
 
-            if (testData.status || testData.effectiveness || testData.result) {
+            if (testData.status || testData.effectiveness || testData.result || testData.notes) {
               const testItem = {
                 sysId: `test_${fId}`,
                 number: testData.testNumber || testData.number || `CT-${fId}`,
@@ -371,7 +380,7 @@ export class InMemoryAdapter extends BaseGRCAdapter {
                 state: testData.state || 'Closed Complete',
                 effectiveness: testData.effectiveness || (testData.status === 'Passed' ? 'Effective' : (testData.status === 'Failed' ? 'Ineffective' : 'none')),
                 status: testData.status || (testData.effectiveness === 'Effective' ? 'Passed' : 'Failed'),
-                latestResult: testData.result || testData.latestResult || testData.status || 'Completed',
+                latestResult: testData.result || testData.latestResult || (designNotes ? `${testData.status || 'Completed'}: ${designNotes}` : (testData.status || 'Completed')),
                 resultDate: testData.resultDate || testData.testDate || new Date().toISOString().substring(0, 10),
                 openIssues: rawFactorOpenIssues.map((oi: any, oIdx: number) => ({
                   sysId: oi.sysId || `oi_${fId}_${oIdx + 1}`,
@@ -380,7 +389,8 @@ export class InMemoryAdapter extends BaseGRCAdapter {
                   state: 'Open',
                   priority: oi.priority || 'Medium'
                 })),
-                closedIssues: 0
+                closedIssues: 0,
+                notes: designNotes
               };
               factorTests.push(testItem);
               normalizedTests.push(testItem);
@@ -408,11 +418,14 @@ export class InMemoryAdapter extends BaseGRCAdapter {
             state: 'Active',
             effectiveness: factorTests[0]?.effectiveness || 'none',
             status: factorTests[0]?.status || 'Active',
-            latestResult: factorTests[0]?.latestResult,
+            latestResult: factorTests[0]?.latestResult || ctlDesc,
             resultDate: factorTests[0]?.resultDate,
             openIssues: factorIssues,
             closedIssues: 0
           };
+          (factorEvidence as any).description = ctlDesc;
+          (factorEvidence as any).category = ctlCategory;
+          (factorEvidence as any).notes = designNotes;
           (factorEvidence as any).tests = factorTests;
           this.factorEvidenceMap.set(`${ctlId}___${fId}`, factorEvidence);
         });

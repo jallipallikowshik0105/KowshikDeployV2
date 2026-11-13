@@ -166,7 +166,9 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
       this.controlTasks = payload.control_tasks;
       this.controlTasks.forEach((task, idx) => {
         const ctlId = task.control_id || `ctl_${idx + 1}`;
-        const factorSysId = task.factor_id || 'design-operating-effectiveness';
+        const isDesign = (task.factor_name || task.factor_id || '').toLowerCase().includes('design');
+        const defaultFactorName = isDesign ? 'Design Effectiveness' : 'Operating Effectiveness';
+        const factorSysId = task.factor_id || (isDesign ? 'design-effectiveness' : 'operating-effectiveness');
         const choiceList = task.guidance_bands && task.guidance_bands.length > 0
           ? task.guidance_bands
           : ['Effective', 'Partially Effective', 'Ineffective'];
@@ -183,9 +185,11 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
         const factorObj: Factor = {
           sysId: factorSysId,
           factorSysId,
-          factorName: task.factor_name || 'Operating Effectiveness',
-          factorDesc: rubricText || task.factor_name || 'Operating Effectiveness',
-          guidance: rubricText || 'Use reviewed checklist input and rubric bands.',
+          factorName: task.factor_name || defaultFactorName,
+          factorDesc: rubricText || task.factor_name || defaultFactorName,
+          guidance: rubricText || (isDesign
+            ? 'Evaluate control design adequacy based on reviewed checklist input, control specification, and rubric bands.'
+            : 'Evaluate control operating effectiveness based on reviewed checklist input and rubric bands.'),
           choiceList,
           choiceMap
         };

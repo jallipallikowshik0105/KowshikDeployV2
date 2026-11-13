@@ -1002,7 +1002,7 @@ export class DynamicAdapter extends BaseGRCAdapter {
           try {
             const { convert15To18CharId } = require('./salesforce');
             riskId = convert15To18CharId(riskId);
-          } catch {}
+          } catch { }
         }
 
         // If targetId is an assessment or riskId starts with a6k, look up parent risk
@@ -1031,14 +1031,14 @@ export class DynamicAdapter extends BaseGRCAdapter {
             if (res.data.records?.[0]?.Id) {
               riskId = res.data.records[0].Id;
             }
-          } catch {}
+          } catch { }
         }
 
         if (riskId.length === 15) {
           try {
             const { convert15To18CharId } = require('./salesforce');
             riskId = convert15To18CharId(riskId);
-          } catch {}
+          } catch { }
         }
 
         const nameSuffix = (riskId || 'unknown').substring(0, 15);

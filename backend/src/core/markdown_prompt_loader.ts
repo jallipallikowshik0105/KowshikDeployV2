@@ -149,7 +149,22 @@ export class MarkdownPromptLoader {
   // Control Effectiveness Prompts & Tools
   // ==========================================================================
 
-  public getControlEffectivenessMethodology(): string {
+  public getControlEffectivenessMethodology(factorName?: string, factorGuidance?: string): string {
+    const fnLower = (factorName || '').toLowerCase();
+    const isDesign = fnLower.includes('design');
+    if (isDesign) {
+      return [
+        'CONTROL DESIGN EVALUATION METHODOLOGY:',
+        '1. Evaluate whether the control specification, policies, and mechanisms on paper genuinely address and mitigate the target risk scenario.',
+        '2. Consider control scope, preventive vs. detective nature, segregation of duties, and clarity of policy mandates.',
+        '3. If design review or adequacy notes exist, incorporate them directly into your scoring.',
+        '4. Do NOT penalize the control design for a lack of operational sample tests — sample testing evaluates ongoing operation, not design appropriateness.',
+        '5. If the control design is well-defined and structurally covers the risk mechanism with no design flaws, rate it as Effective / Satisfactory according to the rubric.'
+      ].join('\n');
+    }
+    if (factorGuidance && !fnLower.includes('operat')) {
+      return `FACTOR EVALUATION METHODOLOGY:\nEvaluate the control against the specific criteria provided in FACTOR GUIDANCE. Gather relevant details using tools and choose the most appropriate rating band.`;
+    }
     return this.getSkillInstructions('SKILL-01') || 'Rate control operating effectiveness based on test execution evidence and open issues.';
   }
 
@@ -157,7 +172,7 @@ export class MarkdownPromptLoader {
     return [
       {
         name: 'get_control_details',
-        description: "Get this control's own name and description.",
+        description: "Get this control's own name, description, category, and design specifications.",
         parameters: { type: 'OBJECT', properties: {} }
       },
       {
@@ -199,9 +214,11 @@ export class MarkdownPromptLoader {
     choiceStr: string;
     factorName?: string;
     factorGuidance?: string;
+    controlDesc?: string;
   }): string {
     const factorLine = params.factorName ? `FACTOR BEING ASSESSED: ${params.factorName}` : '';
     const guidanceLine = params.factorGuidance ? `FACTOR GUIDANCE: ${params.factorGuidance}` : '';
+    const descLine = params.controlDesc ? `CONTROL DESCRIPTION: ${params.controlDesc}` : '';
     return [
       `You are assessing ${params.factorName ? `the "${params.factorName}" factor for` : 'the effectiveness of'} ONE control against a risk.`,
       '',
@@ -209,14 +226,15 @@ export class MarkdownPromptLoader {
       `Description: ${params.riskDesc || 'N/A'}`,
       `${params.entityLabel}: ${params.profileName}`,
       `CONTROL: ${params.controlName}`,
+      descLine,
       factorLine,
       guidanceLine,
       '',
       `Valid ratings for this factor: ${params.choiceStr}`,
       '',
-      'You do NOT have any evidence yet — use available tools to gather evidence before deciding.',
+      'You do NOT have all evidence yet — use available tools to gather evidence before deciding.',
       '',
-      this.getControlEffectivenessMethodology(),
+      this.getControlEffectivenessMethodology(params.factorName, params.factorGuidance),
       '',
       'When ready, call submit_assessment with final rating and justification.'
     ].filter(Boolean).join('\n');
@@ -515,8 +533,11 @@ export class MarkdownPromptLoader {
   public getCritiqueInstructions(agentName: string): string {
     return [
       `You are Ema, acting as an independent second reviewer of draft ${agentName} ratings (skills.md SKILL-05).`,
-      'Check whether each draft rating genuinely follows from the evidence shown.',
-      'If supported, respond action="confirm". If not supported or out-of-scale, respond action="revise" with the corrected rating and note.'
+      'Check whether each draft rating genuinely follows from the evidence, guidance rubric, and control specifications shown.',
+      'CRITICAL REVIEW INVARIANTS:',
+      '1. For Control Design factors: Design effectiveness evaluates whether the control specification, architecture, and policy on paper adequately cover the risk. Lack of operational sample tests is EXPECTED and must NOT be used to downgrade or fail a design rating.',
+      '2. For Operating Effectiveness factors: Ratings must strictly reflect empirical test execution outcomes and open issue severity.',
+      '3. If supported, respond action="confirm". Only respond action="revise" if there is an objective contradiction, unsupported claim, or scale violation.'
     ].join('\n');
   }
 }

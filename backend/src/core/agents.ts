@@ -271,6 +271,10 @@ export class ControlEffectivenessAgent {
         '5. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
       ].join('\n');
 
+      const isDesign = (task.factor_name || task.factor_id || '').toLowerCase().includes('design');
+      const defaultFactorName = isDesign ? 'Design Effectiveness' : 'Operating Effectiveness';
+      const defaultRubric = isDesign ? '(Standard Design Effectiveness Rubric)' : '(Standard Operating Effectiveness Rubric)';
+
       const prompt = [
         `TARGET RISK:`,
         `- Name: ${risk.name}`,
@@ -282,11 +286,11 @@ export class ControlEffectivenessAgent {
         `- Control Number: ${task.control_num || 'N/A'}`,
         `- Control Name: ${task.control_name}`,
         `- Description: ${task.control_description || 'N/A'}`,
-        `- Factor: ${task.factor_name || 'Operating Effectiveness'}`,
+        `- Factor: ${task.factor_name || defaultFactorName}`,
         `- Scale: ${task.scale || 'Effectiveness'}`,
         ``,
         `GUIDANCE RUBRIC:`,
-        rubricText || '(Standard Operating Effectiveness Rubric)',
+        rubricText || defaultRubric,
         ``,
         `ALLOWED GUIDANCE BANDS:`,
         (task.guidance_bands || ['Effective', 'Partially Effective', 'Ineffective']).join(', '),
@@ -298,7 +302,9 @@ export class ControlEffectivenessAgent {
         formattedSources || '(No reviewed evidence records provided)',
         ``,
         `TASK:`,
-        `Determine the effectiveness rating band for this control strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
+        isDesign
+          ? `Determine the design effectiveness rating band for this control strictly based on the reviewed sources, control description, and guidance rubric. Provide a clear rationale citing the allowed evidence IDs or instructions.`
+          : `Determine the operating effectiveness rating band for this control strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
       ].join('\n');
 
       const schema = {
@@ -364,8 +370,8 @@ export class ControlEffectivenessAgent {
         control_id: task.control_id,
         control_num: task.control_num || 'N/A',
         control_name: task.control_name,
-        factor_id: task.factor_id || 'operating-effectiveness',
-        factor_name: task.factor_name || 'Operating Effectiveness',
+        factor_id: task.factor_id || (isDesign ? 'design-effectiveness' : 'operating-effectiveness'),
+        factor_name: task.factor_name || defaultFactorName,
         scale: task.scale || 'Effectiveness',
         rating: finalRating,
         score: finalScore,
@@ -501,11 +507,18 @@ export class ControlEffectivenessAgent {
         }
       }
 
+      const ctrlDesc = (evidence as any).description || (evidence as any).latestResult || (row as any).controlDescription || '';
+      const ctrlCategory = (evidence as any).category || (row as any).controlCategory || 'General';
+      const designNotes = (evidence as any).notes || (evidence as any).designNotes || null;
+
       // If no match, queue for live AI assessment
       toAssess.push({
         rowSysId: row.sysId,
         controlSysId: row.controlSysId,
         controlName: row.controlName,
+        controlDescription: ctrlDesc,
+        controlCategory: ctrlCategory,
+        designNotes,
         factorSysId: row.factorSysId,
         factorName: row.factorName || factorDetails?.factorName,
         evidence,
@@ -604,6 +617,7 @@ export class ControlEffectivenessAgent {
       await Promise.all(drafts.map(async (draft) => {
         try {
           const item = draft.item;
+          const isDesign = (item.factorName || item.factorDetails?.factorName || '').toLowerCase().includes('design');
           const controlLevelIssues: any[] = item.evidence.openIssues || [];
           const tests: any[] = (item.evidence as any).tests || [];
           const testCount = tests.length;
@@ -611,7 +625,7 @@ export class ControlEffectivenessAgent {
           // Confidence level
           let confidence = 'Grounded';
           if (testCount === 0 && controlLevelIssues.length === 0) {
-            confidence = 'Estimated';
+            confidence = isDesign ? 'Grounded' : 'Estimated';
           }
 
           const formattedDate = new Date().toISOString().replace('T', ' ').substring(0, 19);
@@ -619,7 +633,7 @@ export class ControlEffectivenessAgent {
           // --- Build test detail strings ---
           const testDetailHuman = tests.length > 0
             ? tests.map((t: any) => `"${t.name}" (${t.number}, status: ${t.state || 'Unknown'}, effectiveness: ${t.effectiveness || 'Unknown'})`).join('; ')
-            : 'none';
+            : (isDesign ? 'none required (evaluated from control design specifications)' : 'none');
 
           const testDetailTech = testDetailHuman;
 
@@ -645,14 +659,14 @@ export class ControlEffectivenessAgent {
           // 1. Human-readable comment → additional_comments
           // ============================================================
           const summary = [
-            '🔍 EMA INVESTIGATION — Control Effectiveness Assessment',
+            `🔍 EMA INVESTIGATION — ${isDesign ? 'Control Design' : 'Control Effectiveness'} Assessment`,
             '',
             `Rating: ${draft.rating}`,
             `Confidence: ${confidence}`,
             '',
             'WHAT WAS INVESTIGATED:',
-            `  1. Control details — investigated the control record and found: "${item.controlName}"`,
-            `  2. Control tests — investigated the Control Tests related list on the control and found ${testCount} record${testCount !== 1 ? 's' : ''}: ${testDetailHuman}`,
+            `  1. Control details & design specifications — investigated control record and specifications for: "${item.controlName}"`,
+            `  2. Control tests — ${isDesign ? (testCount > 0 ? `investigated design evaluation tests and found ${testCount} record(s): ${testDetailHuman}` : 'no separate audit execution tests required for design analysis') : `investigated the Control Tests related list on the control and found ${testCount} record(s): ${testDetailHuman}`}`,
             `  3. Associated issues — investigated the Associated Issues tab on the control and found ${allOpenIssues.length} record${allOpenIssues.length !== 1 ? 's' : ''} not yet Closed Complete: ${issueDetailHuman}`,
             `  4. Prior assessment history — ${priorLine}`,
             '',
@@ -815,16 +829,20 @@ export class ControlEffectivenessAgent {
       let overallRating = 'Partially Effective';
       const allIneffective = factorItems.length > 0 && factorItems.every(f => (f.rating || '').toLowerCase().includes('ineffect'));
       const allEffective = factorItems.length > 0 && factorItems.every(f => (f.rating || '').toLowerCase() === 'effective');
+      const hasEffective = factorItems.some(f => (f.rating || '').toLowerCase() === 'effective');
+      const hasIneffective = factorItems.some(f => (f.rating || '').toLowerCase().includes('ineffect'));
 
       if (allIneffective) {
         overallRating = 'Ineffective';
       } else if (allEffective) {
         overallRating = 'Effective';
+      } else if (hasEffective && hasIneffective) {
+        overallRating = 'Partially Effective';
       } else if (maxPossibleScore > minPossibleScore) {
         const ratio = (overallScore - minPossibleScore) / (maxPossibleScore - minPossibleScore);
         if (ratio >= 0.75) {
           overallRating = 'Effective';
-        } else if (ratio <= 0.35) {
+        } else if (ratio <= 0.25) {
           overallRating = 'Ineffective';
         } else {
           overallRating = 'Partially Effective';
@@ -1038,7 +1056,22 @@ export class ControlEffectivenessAgent {
         : 'none open';
       const choiceStr = Object.keys(item.factorDetails.choiceMap).join(', ');
       const factorLabel = item.factorName || item.factorDetails?.factorName || 'Factor';
-      return `[${idx + 1}] CONTROL: ${item.controlName} | FACTOR: ${factorLabel}\n    Valid ratings: ${choiceStr}\n    Test evidence: ${testSummary}\n    Open issues: ${issueSummary}\n    DRAFT RATING: ${d.rating}\n    DRAFT JUSTIFICATION: ${d.justification}`;
+      const isDesign = factorLabel.toLowerCase().includes('design');
+      const ctrlDesc = item.controlDescription || (item.evidence as any).description || item.evidence.latestResult || 'N/A';
+      const guidance = item.factorDetails?.guidance || 'N/A';
+      const designNote = (item.evidence as any).notes || item.designNotes || null;
+
+      return [
+        `[${idx + 1}] CONTROL: ${item.controlName} | FACTOR: ${factorLabel}`,
+        `    Control Description: ${ctrlDesc}`,
+        designNote ? `    Design Notes: ${designNote}` : '',
+        `    Factor Guidance: ${guidance}`,
+        `    Valid ratings: ${choiceStr}`,
+        `    Test evidence: ${testSummary}${isDesign && tests.length === 0 ? ' (Note: Design factors evaluate control specification & design adequacy on paper, not sample test executions)' : ''}`,
+        `    Open issues: ${issueSummary}`,
+        `    DRAFT RATING: ${d.rating}`,
+        `    DRAFT JUSTIFICATION: ${d.justification}`
+      ].filter(Boolean).join('\n');
     }).join('\n\n');
 
     const prompt = [
@@ -1121,19 +1154,23 @@ export class ControlEffectivenessAgent {
     const factorDetails: Factor = item.factorDetails;
     const choiceStr = Object.keys(factorDetails.choiceMap).join(', ');
     const entityLabel = this.adapter.getEntityLabel();
+    const factorNameLower = (item.factorName || factorDetails?.factorName || item.factorSysId || '').toLowerCase();
+    const isOperatingFactor = factorNameLower.includes('operat');
+    const isDesignFactor = factorNameLower.includes('design');
+    const isTestBasedFactor = isOperatingFactor || (!isDesignFactor && !factorDetails?.guidance);
 
     // ========================================================================
     // ✅ FAST-TRACK SHORTCUT: If there's ZERO evidence (no tests, no open
-    //    issues, no prior closed assessment) we already know the methodology
+    //    issues, no prior closed assessment) on an operating factor, the methodology
     //    says "pick the WEAKEST valid rating" — skip the tool loop entirely.
-    //    This is the #1 fix for "tool loop did not finalize" because when
-    //    all tool results come back empty, the model tends to re-nudge itself
-    //    in circles until it burns through maxTurns=6 without submitting.
+    //    NOTE: For Control Design or other non-operational factors, lack of sample tests
+    //    is normal; the agent MUST evaluate the factor criteria and control specification
+    //    against the risk rather than fast-tracking to weakest rating!
     // ========================================================================
     const noTests = !item.evidence.tests || item.evidence.tests.length === 0;
     const noOpenIssues = !item.evidence.openIssues || item.evidence.openIssues.length === 0;
     const noPrior = !priorInstanceSysId;
-    if (noTests && noOpenIssues && noPrior) {
+    if (isTestBasedFactor && noTests && noOpenIssues && noPrior) {
       // Find the WEAKEST rating in the factor's choice map = numerically lowest entry
       const entries = Object.entries(factorDetails.choiceMap);
       let weakestLabel = entries[0][0];
@@ -1155,6 +1192,10 @@ export class ControlEffectivenessAgent {
       };
     }
 
+    const ctrlDesc = item.controlDescription || (item.evidence as any).description || item.evidence.latestResult || 'N/A';
+    const ctrlCategory = item.controlCategory || (item.evidence as any).category || 'General';
+    const designNotes = item.designNotes || (item.evidence as any).notes || null;
+
     const tools: ToolDeclaration[] = promptLoader.getControlEffectivenessTools(choiceStr);
 
     const executeTool = async (name: string, _args: any): Promise<any> => {
@@ -1163,11 +1204,22 @@ export class ControlEffectivenessAgent {
           return {
             name: item.controlName,
             factor: item.factorName || item.factorDetails?.factorName,
-            description: item.evidence.latestResult || 'N/A'
+            description: ctrlDesc,
+            category: ctrlCategory,
+            state: item.evidence.state || 'Active',
+            factorGuidance: item.factorDetails?.guidance || null,
+            ...(designNotes ? { designNotes } : {})
           };
         case 'get_test_evidence': {
           const tests: any[] = item.evidence.tests || [];
-          if (tests.length === 0) return { tests: [], note: `No control tests recorded for ${item.factorName || item.factorDetails?.factorName || 'this factor'}.` };
+          if (tests.length === 0) {
+            return {
+              tests: [],
+              note: isDesignFactor
+                ? `No separate audit execution tests recorded. For ${item.factorName || 'Control Design'}, evaluate the control's design specifications, policies, and mechanisms from get_control_details.`
+                : `No control tests recorded for ${item.factorName || item.factorDetails?.factorName || 'this factor'}.`
+            };
+          }
           return {
             factor: item.factorName || item.factorDetails?.factorName,
             tests: tests.map((t: any) => ({
@@ -1208,6 +1260,7 @@ export class ControlEffectivenessAgent {
       entityLabel,
       profileName: risk.profileName,
       controlName: item.controlName,
+      controlDesc: ctrlDesc,
       choiceStr,
       factorName: item.factorName || item.factorDetails?.factorName,
       factorGuidance: item.factorDetails?.guidance
