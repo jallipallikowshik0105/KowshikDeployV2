@@ -24,6 +24,7 @@ if (!process.env.SERVICENOW_INSTANCE_002_URL && fs.existsSync(envPath)) {
 import { ServiceNowAdapter } from './adapters/servicenow';
 import { SalesforceAdapter } from './adapters/salesforce';
 import { InMemoryAdapter } from './adapters/in_memory';
+import { ReviewedInputAdapter } from './adapters/reviewed_input_adapter';
 import { DynamicAdapter } from './adapters/dynamic_adapter';
 import { SalesforceDescribeConnector } from './adapters/connectors/salesforce_describe';
 import { GeminiLLMClient, GroqLLMClient, DeepInfraLLMClient } from './llm/llm_client';
@@ -135,15 +136,15 @@ app.get('/api/instances', (req, res) => {
   const instances = allInstances.map(row => {
     const meta = instanceRegistry.getInstanceMetadata(row.instanceId);
     return {
-      instanceId:   row.instanceId,
+      instanceId: row.instanceId,
       isConfigured: row.isValid,                 // false = misconfigured
-      isValid:      row.isValid,
-      label:        row.instanceId.replace(/^instance_0*/i, 'Instance ')
-                      .replace(/_/g, ' ')
-                      .replace(/\b\w/g, l => l.toUpperCase()),
-      hasUrl:       !!(meta?.hasUrl),            // ✔ = URL env var found
-      hasKey:       !!(meta?.hasKey),            // ✔ = KEY or USERNAME+PASSWORD env vars found
-      error:        row.error || null            // ❌ human-readable error: "Missing URL or credentials..."
+      isValid: row.isValid,
+      label: row.instanceId.replace(/^instance_0*/i, 'Instance ')
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, l => l.toUpperCase()),
+      hasUrl: !!(meta?.hasUrl),            // ✔ = URL env var found
+      hasKey: !!(meta?.hasKey),            // ✔ = KEY or USERNAME+PASSWORD env vars found
+      error: row.error || null            // ❌ human-readable error: "Missing URL or credentials..."
     };
   });
   res.json({
@@ -164,13 +165,24 @@ app.get('/api/instances', (req, res) => {
 app.use((req, res, next) => {
   // Extract instanceId from request (body, query, or header)
   let instanceId = req.body?.instanceId ||
-                   req.query?.instanceId ||
-                   req.get('X-Instance-Id');
+    req.query?.instanceId ||
+    req.get('X-Instance-Id');
 
   const platform = (req.body?.platform || req.query?.platform || '').toLowerCase().trim();
   const isSalesforce = platform === 'salesforce' || platform.includes('salesforce') || instanceId === 'salesforce';
   const isDirectData = Boolean(req.body?.data && typeof req.body.data === 'object');
+  const isReviewedInput = req.body?.execution_mode === 'reviewed_input_only' ||
+    Boolean(req.body?.inherent_tasks || req.body?.control_tasks);
   const isInMemory = platform === 'in_memory' || isDirectData;
+
+  // Direct reviewed_input_only payloads bypass ServiceNow instanceRegistry checks
+  if (isReviewedInput) {
+    req.instanceId = instanceId || 'reviewed_input_only';
+    req.obsService = obsService;
+    req.cacheService = cacheService;
+    console.log(`[ISOLATION] ${req.method} ${req.path} from reviewed-input payload (mode: 'reviewed_input_only')`);
+    return next();
+  }
 
   // Direct JSON payloads and Salesforce requests bypass ServiceNow instanceRegistry checks
   if (isInMemory) {
@@ -345,19 +357,27 @@ app.get('/api/agent-jobs/:jobId', (req, res) => {
 app.post('/api/run-agent', async (req, res) => {
   const dataPayload = req.body.data;
   const isDirectData = Boolean(dataPayload && typeof dataPayload === 'object');
-  const platform = isDirectData ? (req.body.platform || 'in_memory') : req.body.platform;
+  const isReviewedInput = req.body?.execution_mode === 'reviewed_input_only' ||
+    Boolean(req.body?.inherent_tasks || req.body?.control_tasks);
+  const platform = isReviewedInput
+    ? (req.body.platform || 'servicenow')
+    : (isDirectData ? (req.body.platform || 'in_memory') : req.body.platform);
   const agent = req.body.agent;
-  const targetId = isDirectData
-    ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || `in_memory_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`)
-    : req.body.targetId;
+  const targetId = isReviewedInput
+    ? (req.body.targetId || req.body.risk?.id || req.body.snapshot_id || 'reviewed_target')
+    : (isDirectData
+      ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || `in_memory_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`)
+      : req.body.targetId);
 
   const instanceId = req.instanceId; // ✅ From isolation middleware
   // ✅ Strict default: readOnly is false unless explicitly specified as true in the payload
   const rawReadOnly = req.body?.readOnly ?? req.body?.dryRun;
-  const isReadOnly = (rawReadOnly === true || rawReadOnly === 'true') ? true : false;
-  const isSync = req.query.sync === 'true' || req.body.sync === true || (isReadOnly && req.query.sync !== 'false' && req.body.sync !== false) || (isDirectData && req.query.sync !== 'false' && req.body.sync !== false);
+  const isReadOnly = isReviewedInput ? true : ((rawReadOnly === true || rawReadOnly === 'true') ? true : false);
+  const isSync = isReviewedInput
+    ? (req.body.sync !== false && req.query.sync !== 'false')
+    : (req.query.sync === 'true' || req.body.sync === true || (isReadOnly && req.query.sync !== 'false' && req.body.sync !== false) || (isDirectData && req.query.sync !== 'false' && req.body.sync !== false));
 
-  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}', isDirectData=${isDirectData}, readOnly=${isReadOnly} (default: false), isSync=${isSync}`);
+  console.log(`[RUN-AGENT INBOUND] platform='${platform}', agent='${agent}', targetId='${targetId}', instanceId='${instanceId}', isDirectData=${isDirectData}, isReviewedInput=${isReviewedInput}, readOnly=${isReadOnly} (default: false), isSync=${isSync}`);
 
   if (!platform || !agent || !targetId) {
     return res.status(400).json({
@@ -379,7 +399,10 @@ app.post('/api/run-agent', async (req, res) => {
   // ✅ ISOLATION: Select adapter for THIS instance only
   let adapter: any;
   try {
-    if (isDirectData || normPlatform === 'in_memory') {
+    if (isReviewedInput) {
+      adapter = new ReviewedInputAdapter(req.body);
+      console.log(`[REVIEWED-INPUT] Using ReviewedInputAdapter for agent '${agent}' in hermetic mode`);
+    } else if (isDirectData || normPlatform === 'in_memory') {
       adapter = new InMemoryAdapter(dataPayload || {});
       console.log(`[IN-MEMORY] Using InMemoryAdapter with direct JSON data for agent '${agent}'`);
     } else if (normPlatform === 'servicenow') {
@@ -422,12 +445,12 @@ app.post('/api/run-agent', async (req, res) => {
   // running, return the existing jobId instead of spawning a parallel execution.
   // Root cause of "2 ema audits every run": ServiceNow retries or double-clicks
   // fire a second POST while the first is still in progress. ──
-  const existingJob = Array.from(agentJobs.values()).find(
+  const existingJob = isReviewedInput ? null : Array.from(agentJobs.values()).find(
     j => j.status === 'running' &&
-         j.agent === agent &&
-         (j.platform || '').toLowerCase() === normPlatform &&
-         j.targetId === targetId &&
-         (j.readOnly ?? false) === isReadOnly
+      j.agent === agent &&
+      (j.platform || '').toLowerCase() === normPlatform &&
+      j.targetId === targetId &&
+      (j.readOnly ?? false) === isReadOnly
   );
   if (existingJob) {
     console.log(`[DEDUP] Agent '${agent}' for target '${targetId}' on instance '${instanceId}' is already running (job ${existingJob.jobId}). Returning existing job.`);
@@ -523,8 +546,8 @@ app.post('/api/run-agent', async (req, res) => {
       jobRecord.result = result;
 
       // Verification layer — runs automatically after agent completes
-      // Skipped in read-only / dry-run mode and direct in-memory mode
-      if (!isReadOnly && !isDirectData && deepInfraClient.isLive()) {
+      // Skipped in read-only / dry-run mode, direct in-memory mode, and reviewed-input mode
+      if (!isReadOnly && !isDirectData && !isReviewedInput && deepInfraClient.isLive()) {
         new VerificationAgent(adapter, deepInfraClient).verifyAgentRun(agent, targetId, req.body.options || req.body)
           .then(v => console.log(`[VerificationAgent] Instance '${instanceId}' [${agent}] ${v.success ? 'OK' : 'skipped'}: ${v.message}`))
           .catch(e => console.warn(`[VerificationAgent] Instance '${instanceId}' [${agent}] Failed: ${e.message}`));
@@ -556,6 +579,13 @@ app.post('/api/run-agent', async (req, res) => {
   if (isSync) {
     try {
       const result = await runAgentExecution();
+      if (isReviewedInput) {
+        return res.json({
+          ...result,
+          jobId,
+          instanceId
+        });
+      }
       const adapterDiagnostics = typeof adapter.getAdapterDiagnostics === 'function'
         ? adapter.getAdapterDiagnostics()
         : { instanceId, mode: 'unknown', useLive: null as boolean | null, instanceUrlConfigured: false, authConfigured: false };
@@ -572,6 +602,15 @@ app.post('/api/run-agent', async (req, res) => {
         logs: jobRecord.logs
       });
     } catch (error: any) {
+      if (isReviewedInput) {
+        return res.status(500).json({
+          success: false,
+          execution_mode: 'reviewed_input_only',
+          error: error?.message || 'Reviewed input assessment execution failed',
+          instanceId,
+          jobId
+        });
+      }
       const adapterDiagnostics = adapter && typeof adapter.getAdapterDiagnostics === 'function'
         ? adapter.getAdapterDiagnostics()
         : { instanceId, mode: 'unknown', useLive: null as boolean | null, instanceUrlConfigured: false, authConfigured: false };

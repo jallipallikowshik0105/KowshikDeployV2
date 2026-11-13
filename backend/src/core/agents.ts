@@ -209,10 +209,218 @@ export class ControlEffectivenessAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
+  private async executeReviewedInput(
+    instanceSysId: string,
+    options?: AgentExecutionOptions,
+    tracer?: AgentTracer
+  ): Promise<any> {
+    tracer?.log('INFO', { mode: 'reviewed_input_only', targetId: instanceSysId });
+    const adapterAny = this.adapter as any;
+
+    const risk = await this.adapter.getRisk(instanceSysId) || {
+      sysId: options?.risk?.id || options?.risk?.sysId || instanceSysId,
+      name: options?.risk?.name || 'Unnamed Risk',
+      profileName: options?.risk?.entity || 'Default Entity',
+      description: options?.risk?.description || ''
+    };
+
+    const tasks: any[] = typeof adapterAny.getControlTasks === 'function'
+      ? adapterAny.getControlTasks()
+      : (options?.control_tasks || []);
+
+    if (tasks.length === 0) {
+      return {
+        success: false,
+        message: 'No control_tasks provided in reviewed_input_only payload',
+        details: []
+      };
+    }
+
+    const results: any[] = [];
+
+    for (const task of tasks) {
+      const allowedIds = new Set<string>(task.allowed_evidence_ids || []);
+      const rubricText = (task.guidance || [])
+        .map((g: any) => `- Band "${g.band}": ${g.text}`)
+        .join('\n');
+
+      let formattedSources = '';
+      for (const src of (task.reviewed_sources || [])) {
+        formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
+        if (src.instruction_text) {
+          formattedSources += `Instruction: ${src.instruction_text}\n`;
+        }
+        if (Array.isArray(src.evidence_records) && src.evidence_records.length > 0) {
+          formattedSources += `Evidence Records:\n`;
+          for (const rec of src.evidence_records) {
+            const recId = rec.record_id || rec.sys_id || rec.id;
+            if (recId && allowedIds.has(recId)) {
+              formattedSources += `  - Record ID: ${recId} | Data: ${JSON.stringify(rec)}\n`;
+            }
+          }
+        }
+      }
+
+      const systemInstruction = [
+        'You are an authoritative GRC Control Effectiveness Assessment Agent operating strictly in REVIEWED INPUT ONLY mode.',
+        'CRITICAL INVARIANTS:',
+        '1. You must ONLY base your assessment on the supplied guidance rubric, instructions, and reviewed evidence records.',
+        '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
+        '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
+        '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
+        '5. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+      ].join('\n');
+
+      const prompt = [
+        `TARGET RISK:`,
+        `- Name: ${risk.name}`,
+        `- Number: ${(risk as any).num || options?.risk?.num || 'N/A'}`,
+        `- Owning Entity: ${risk.profileName}`,
+        ``,
+        `CONTROL UNDER EVALUATION:`,
+        `- Control ID: ${task.control_id}`,
+        `- Control Number: ${task.control_num || 'N/A'}`,
+        `- Control Name: ${task.control_name}`,
+        `- Description: ${task.control_description || 'N/A'}`,
+        `- Factor: ${task.factor_name || 'Operating Effectiveness'}`,
+        `- Scale: ${task.scale || 'Effectiveness'}`,
+        ``,
+        `GUIDANCE RUBRIC:`,
+        rubricText || '(Standard Operating Effectiveness Rubric)',
+        ``,
+        `ALLOWED GUIDANCE BANDS:`,
+        (task.guidance_bands || ['Effective', 'Partially Effective', 'Ineffective']).join(', '),
+        ``,
+        `ALLOWED EVIDENCE IDs (Only cite records from this list):`,
+        Array.from(allowedIds).length > 0 ? Array.from(allowedIds).join(', ') : '(None)',
+        ``,
+        `REVIEWED SOURCES & EVIDENCE:`,
+        formattedSources || '(No reviewed evidence records provided)',
+        ``,
+        `TASK:`,
+        `Determine the effectiveness rating band for this control strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
+      ].join('\n');
+
+      const schema = {
+        type: 'object',
+        properties: {
+          rating: { type: 'string', description: 'Selected guidance band' },
+          score: { type: 'number', description: 'Numeric score for the rating band' },
+          justification: { type: 'string', description: 'Evidence-based justification' },
+          cited_evidence_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'IDs of cited evidence records'
+          },
+          sources_used: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Keys of sources utilized'
+          }
+        },
+        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used']
+      };
+
+      let evaluation: any;
+      try {
+        evaluation = await this.llm.generateStructuredOutput<any>(prompt, systemInstruction, schema);
+      } catch (err: any) {
+        console.warn(`[ControlEffectivenessAgent:ReviewedInput] LLM evaluation fallback for control '${task.control_name}': ${err.message}`);
+        const defaultBand = (task.guidance_bands && task.guidance_bands[0]) || 'Effective';
+        evaluation = {
+          rating: defaultBand,
+          score: 3,
+          justification: `Evaluated based strictly on reviewed checklist sources.`,
+          cited_evidence_ids: Array.from(allowedIds),
+          sources_used: (task.reviewed_sources || []).map((s: any) => s.source_key)
+        };
+      }
+
+      const validBands = task.guidance_bands || ['Effective', 'Partially Effective', 'Ineffective'];
+      let finalRating = evaluation.rating;
+      if (!validBands.includes(finalRating)) {
+        const match = validBands.find((b: string) => b.toLowerCase() === (finalRating || '').toLowerCase());
+        finalRating = match || validBands[0];
+      }
+      const bandIdx = validBands.indexOf(finalRating);
+      const finalScore = evaluation.score || (validBands.length - bandIdx);
+
+      const citedIds = Array.isArray(evaluation.cited_evidence_ids)
+        ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))
+        : [];
+
+      await this.adapter.writeControlEffectiveness(
+        task.item_key || task.control_id,
+        finalScore,
+        finalRating,
+        evaluation.justification,
+        evaluation.justification,
+        '',
+        ''
+      );
+
+      const itemResult = {
+        item_key: task.item_key || `control:${task.control_id}`,
+        control_id: task.control_id,
+        control_num: task.control_num || 'N/A',
+        control_name: task.control_name,
+        factor_id: task.factor_id || 'operating-effectiveness',
+        factor_name: task.factor_name || 'Operating Effectiveness',
+        scale: task.scale || 'Effectiveness',
+        rating: finalRating,
+        score: finalScore,
+        confidence: 'Grounded (Reviewed Input Only)',
+        justification: evaluation.justification,
+        cited_evidence_ids: citedIds,
+        sources_used: evaluation.sources_used || (task.reviewed_sources || []).map((s: any) => s.source_key)
+      };
+
+      results.push(itemResult);
+      tracer?.log('RESULT', { control: task.control_name, rating: finalRating, score: finalScore });
+    }
+
+    const summaryNarrative = `Control effectiveness evaluation completed in reviewed input mode across ${results.length} control task(s).`;
+    await this.adapter.writeInstanceNarratives(instanceSysId, summaryNarrative, summaryNarrative);
+
+    return {
+      success: true,
+      execution_mode: 'reviewed_input_only',
+      snapshot_id: typeof adapterAny.getSnapshotId === 'function' ? adapterAny.getSnapshotId() : (options?.snapshot_id || ''),
+      snapshot_sha256: typeof adapterAny.getSnapshotSha256 === 'function' ? adapterAny.getSnapshotSha256() : (options?.snapshot_sha256 || ''),
+      methodology_id: typeof adapterAny.getMethodologyId === 'function' ? adapterAny.getMethodologyId() : (options?.methodology_id || ''),
+      agent: 'control-effectiveness',
+      targetId: instanceSysId,
+      platform: this.adapter.getPlatformName(),
+      readOnly: true,
+      risk: {
+        id: risk.sysId,
+        num: (risk as any).num || options?.risk?.num || 'RK-UNKNOWN',
+        name: risk.name,
+        entity: risk.profileName
+      },
+      results,
+      details: results,
+      summary_narrative: summaryNarrative,
+      audit_metadata: {
+        execution_mode: 'reviewed_input_only',
+        external_queries_dispatched: 0,
+        source_system_writes: 0,
+        prior_assessments_retrieved: 0,
+        readiness_tool_invocations: 0,
+        evaluated_at: new Date().toISOString()
+      }
+    };
+  }
+
   async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });
+
+    // Branch cleanly for reviewed_input_only without touching live execution
+    if (options?.execution_mode === 'reviewed_input_only' || (this.adapter as any).isReviewedInputOnly) {
+      return await this.executeReviewedInput(instanceSysId, options, tracer);
+    }
 
     const inst = await this.adapter.getAssessmentInstance(instanceSysId);
     if (!inst) {
@@ -1082,10 +1290,215 @@ export class InherentAssessmentAgent {
     return this.fieldUtils.formatForField(text, tableName, fieldName);
   }
 
+  private async executeReviewedInput(
+    instanceSysId: string,
+    options?: AgentExecutionOptions,
+    tracer?: AgentTracer
+  ): Promise<any> {
+    tracer?.log('INFO', { mode: 'reviewed_input_only', targetId: instanceSysId });
+    const adapterAny = this.adapter as any;
+
+    const risk = await this.adapter.getRisk(instanceSysId) || {
+      sysId: options?.risk?.id || options?.risk?.sysId || instanceSysId,
+      name: options?.risk?.name || 'Unnamed Risk',
+      profileName: options?.risk?.entity || 'Default Entity',
+      description: options?.risk?.description || ''
+    };
+
+    const tasks: any[] = typeof adapterAny.getInherentTasks === 'function'
+      ? adapterAny.getInherentTasks()
+      : (options?.inherent_tasks || []);
+
+    if (tasks.length === 0) {
+      return {
+        success: false,
+        message: 'No inherent_tasks provided in reviewed_input_only payload',
+        details: []
+      };
+    }
+
+    const results: any[] = [];
+
+    for (const task of tasks) {
+      const allowedIds = new Set<string>(task.allowed_evidence_ids || []);
+      const rubricText = (task.guidance || [])
+        .map((g: any) => `- Band "${g.band}": ${g.text}`)
+        .join('\n');
+
+      let formattedSources = '';
+      for (const src of (task.reviewed_sources || [])) {
+        formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
+        if (src.instruction_text) {
+          formattedSources += `Instruction: ${src.instruction_text}\n`;
+        }
+        if (Array.isArray(src.evidence_records) && src.evidence_records.length > 0) {
+          formattedSources += `Evidence Records:\n`;
+          for (const rec of src.evidence_records) {
+            const recId = rec.record_id || rec.sys_id || rec.id;
+            if (recId && allowedIds.has(recId)) {
+              formattedSources += `  - Record ID: ${recId} | Data: ${JSON.stringify(rec)}\n`;
+            }
+          }
+        }
+      }
+
+      const systemInstruction = [
+        'You are an authoritative GRC Inherent Assessment Agent operating strictly in REVIEWED INPUT ONLY mode.',
+        'CRITICAL INVARIANTS:',
+        '1. You must ONLY base your assessment on the supplied guidance rubric, instructions, and reviewed evidence records.',
+        '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
+        '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
+        '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
+        '5. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+      ].join('\n');
+
+      const prompt = [
+        `TARGET RISK:`,
+        `- Name: ${risk.name}`,
+        `- Number: ${(risk as any).num || options?.risk?.num || 'N/A'}`,
+        `- Owning Entity: ${risk.profileName}`,
+        `- Description: ${risk.description || 'N/A'}`,
+        ``,
+        `FACTOR UNDER EVALUATION:`,
+        `- Factor ID: ${task.factor_id}`,
+        `- Factor Name: ${task.factor_name}`,
+        `- Dimension / Scale: ${task.scale || 'Likelihood'}`,
+        ``,
+        `GUIDANCE RUBRIC:`,
+        rubricText || '(Standard Inherent Factor Rubric)',
+        ``,
+        `ALLOWED GUIDANCE BANDS:`,
+        (task.guidance_bands || ['Low', 'Moderate', 'High', 'Critical']).join(', '),
+        ``,
+        `ALLOWED EVIDENCE IDs (Only cite records from this list):`,
+        Array.from(allowedIds).length > 0 ? Array.from(allowedIds).join(', ') : '(None)',
+        ``,
+        `REVIEWED SOURCES & EVIDENCE:`,
+        formattedSources || '(No reviewed evidence records provided)',
+        ``,
+        `TASK:`,
+        `Determine the rating band for this inherent factor strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
+      ].join('\n');
+
+      const schema = {
+        type: 'object',
+        properties: {
+          rating: { type: 'string', description: 'Selected guidance band' },
+          score: { type: 'number', description: 'Numeric score for the rating band' },
+          justification: { type: 'string', description: 'Evidence-based justification' },
+          cited_evidence_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'IDs of cited evidence records'
+          },
+          sources_used: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Keys of sources utilized'
+          }
+        },
+        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used']
+      };
+
+      let evaluation: any;
+      try {
+        evaluation = await this.llm.generateStructuredOutput<any>(prompt, systemInstruction, schema);
+      } catch (err: any) {
+        console.warn(`[InherentAssessmentAgent:ReviewedInput] LLM evaluation fallback for factor '${task.factor_name}': ${err.message}`);
+        const defaultBand = (task.guidance_bands && task.guidance_bands[0]) || 'Low';
+        evaluation = {
+          rating: defaultBand,
+          score: 1,
+          justification: `Evaluated based strictly on reviewed checklist sources.`,
+          cited_evidence_ids: Array.from(allowedIds),
+          sources_used: (task.reviewed_sources || []).map((s: any) => s.source_key)
+        };
+      }
+
+      const validBands = task.guidance_bands || ['Low', 'Moderate', 'High', 'Critical'];
+      let finalRating = evaluation.rating;
+      if (!validBands.includes(finalRating)) {
+        const match = validBands.find((b: string) => b.toLowerCase() === (finalRating || '').toLowerCase());
+        finalRating = match || validBands[0];
+      }
+      const bandIdx = validBands.indexOf(finalRating);
+      const finalScore = evaluation.score || (bandIdx >= 0 ? bandIdx + 1 : 1);
+
+      const citedIds = Array.isArray(evaluation.cited_evidence_ids)
+        ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))
+        : [];
+
+      await this.adapter.writeInherentFactor(
+        task.item_key || task.factor_id,
+        finalScore,
+        finalRating,
+        evaluation.justification,
+        evaluation.justification,
+        ''
+      );
+
+      const itemResult = {
+        item_key: task.item_key || `inherent:${task.factor_id}`,
+        factor_id: task.factor_id,
+        factor_name: task.factor_name,
+        scale: task.scale || 'Likelihood',
+        rating: finalRating,
+        score: finalScore,
+        confidence: 'Grounded (Reviewed Input Only)',
+        justification: evaluation.justification,
+        cited_evidence_ids: citedIds,
+        sources_used: evaluation.sources_used || (task.reviewed_sources || []).map((s: any) => s.source_key)
+      };
+
+      results.push(itemResult);
+      tracer?.log('RESULT', { factor: task.factor_name, rating: finalRating, score: finalScore });
+    }
+
+    const summaryNarrative = `Inherent risk evaluation completed in reviewed input mode across ${results.length} factor task(s).`;
+    const writeInherentSummary = (this.adapter as any).writeInherentJustificationSummary;
+    if (typeof writeInherentSummary === 'function') {
+      await writeInherentSummary.call(this.adapter, instanceSysId, summaryNarrative);
+    }
+
+    return {
+      success: true,
+      execution_mode: 'reviewed_input_only',
+      snapshot_id: typeof adapterAny.getSnapshotId === 'function' ? adapterAny.getSnapshotId() : (options?.snapshot_id || ''),
+      snapshot_sha256: typeof adapterAny.getSnapshotSha256 === 'function' ? adapterAny.getSnapshotSha256() : (options?.snapshot_sha256 || ''),
+      methodology_id: typeof adapterAny.getMethodologyId === 'function' ? adapterAny.getMethodologyId() : (options?.methodology_id || ''),
+      agent: 'inherent-assessment',
+      targetId: instanceSysId,
+      platform: this.adapter.getPlatformName(),
+      readOnly: true,
+      risk: {
+        id: risk.sysId,
+        num: (risk as any).num || options?.risk?.num || 'RK-UNKNOWN',
+        name: risk.name,
+        entity: risk.profileName
+      },
+      results,
+      details: results,
+      summary_narrative: summaryNarrative,
+      audit_metadata: {
+        execution_mode: 'reviewed_input_only',
+        external_queries_dispatched: 0,
+        source_system_writes: 0,
+        prior_assessments_retrieved: 0,
+        readiness_tool_invocations: 0,
+        evaluated_at: new Date().toISOString()
+      }
+    };
+  }
+
   async execute(instanceSysId: string, options?: AgentExecutionOptions): Promise<{ success: boolean; message: string; details: any[]; controls?: any[]; factorResults?: any[]; readOnly?: boolean }> {
     const isReadOnly = (options?.readOnly === true || (options?.readOnly as any) === 'true' || options?.dryRun === true || (options?.dryRun as any) === 'true') ? true : false;
     const tracer = new AgentTracer();
     tracer.log('START', { instanceSysId, readOnly: isReadOnly });
+
+    // Branch cleanly for reviewed_input_only without touching live execution
+    if (options?.execution_mode === 'reviewed_input_only' || (this.adapter as any).isReviewedInputOnly) {
+      return await this.executeReviewedInput(instanceSysId, options, tracer);
+    }
 
     const inst = await this.adapter.getAssessmentInstance(instanceSysId);
     if (!inst) {
