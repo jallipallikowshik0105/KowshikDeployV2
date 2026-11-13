@@ -172,7 +172,7 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           sysId: task.item_key || `resp_inh_${factorSysId}`,
           factorSysId,
           factorName: task.factor_name || `Inherent Factor ${idx + 1}`,
-          factorDesc: rubricText || task.factor_name,
+          factorDesc: rubricText || task.factor_name || `Inherent Factor ${idx + 1}`,
           guidance: rubricText || 'Use reviewed checklist input and rubric bands.',
           choiceList,
           choiceMap
@@ -306,8 +306,8 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
 
   async getControlsForEntity(_profileSysId: string): Promise<Control[]> {
     return this.controlTasks.map(t => ({
-      sysId: t.control_id,
-      name: t.control_name,
+      sysId: t.control_id || 'unknown_ctl',
+      name: t.control_name || 'Unnamed Control',
       description: t.control_description || '',
       category: 'Reviewed Control',
       active: true
