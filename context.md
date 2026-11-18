@@ -458,6 +458,77 @@ When evaluated, each factor is investigated based on its dedicated evidence (e.g
 
 ---
 
+## 📐 Scoring & Calculation Methodology Reference
+
+### 1. Control Effectiveness Scoring Methodology
+
+The Control Effectiveness score evaluates how well mitigating controls reduce risk exposure based on empirical evidence.
+
+#### A. Factor Numerical Scoring & Polarity Mapping
+Each control is decomposed into factors (typically **Control Design** and **Operating Effectiveness**). Scales can be 2-point or 3-point:
+
+| Rating Label | 3-Point Scale | 2-Point Scale | GRC Definition |
+| :--- | :---: | :---: | :--- |
+| **Effective** | **3** | **2** | Full operational & design compliance, 0 exceptions, 0 open issues. |
+| **Partially Effective / Needs Improvement** | **2** | — | Minor design or operational deficiencies; partial sample exceptions. |
+| **Ineffective** | **1** | **1** | Control failure, single-user bypass, or open high-priority issues. |
+
+* **Smart Polarity Guard**: Regardless of whether an input scale is written Best-to-Worst (`["Effective", "Ineffective"]`) or Worst-to-Best (`["Ineffective", "Effective"]`), `Effective` is always the highest score, and `Ineffective` is always the lowest baseline (`1`).
+
+#### B. Independent Evidence Evaluation
+* **Control Design**: Investigated via tools (`get_control_details`, `get_test_evidence`) against architectural design specifications, dual-authorization mandates, and segregation of duties.
+* **Operating Effectiveness**: Investigated via tools (`get_test_evidence`, `get_associated_issues`) against empirical sample testing, defect counts, and open GRC issues.
+
+#### C. Score Summation Formula
+$$\text{Overall Control Score} = \sum_{i=1}^{N} \text{Score}(\text{Factor}_i)$$
+For a standard 2-factor control on a 3-point scale ($1$ to $3$):
+* **Min Possible Score**: $1 + 1 = \mathbf{2}$ *(Both factors Ineffective)*
+* **Max Possible Score**: $3 + 3 = \mathbf{6}$ *(Both factors Effective)*
+
+#### D. Overall Rating Derivation
+1. **Deterministic Hard-Veto Rules**:
+   * **All Ineffective**: If all evaluated factors are rated `Ineffective`, the overall rating is strictly **`"Ineffective"`**.
+   * **All Effective**: If all evaluated factors are rated `Effective`, the overall rating is strictly **`"Effective"`**.
+2. **Normalized Effectiveness Ratio (for Mixed Scores)**:
+   $$\text{Ratio} = \frac{\text{Overall Score} - \text{Min Possible Score}}{\text{Max Possible Score} - \text{Min Possible Score}}$$
+   * **$\text{Ratio} \ge 0.75$ (75%–100%)**: $\rightarrow$ **`"Effective"`**
+   * **$0.35 < \text{Ratio} < 0.75$ (36%–74%)**: $\rightarrow$ **`"Partially Effective"`**
+   * **$\text{Ratio} \le 0.35$ (0%–35%)**: $\rightarrow$ **`"Ineffective"`**
+
+---
+
+### 2. Residual Risk Scoring & Justification Methodology
+
+Residual risk represents the **net exposure that remains after mitigating controls are applied against gross inherent risk**.
+
+$$\text{Residual Risk} = \text{Inherent Risk} - \text{Control Effectiveness Mitigation}$$
+
+#### A. The 2D GRC Residual Matrix (ServiceNow RAM / Wissda FEM Standard)
+The platform derives the calculated residual rating by intersecting the **Inherent Risk Rating** with the **Overall Control Effectiveness**:
+
+| Inherent Risk Rating | Overall Control Effectiveness | Mitigation Offset | Calculated Residual Rating |
+| :--- | :--- | :---: | :--- |
+| **Critical** | **Effective** | Reduces 2 tiers | **Moderate** |
+| **Critical** | **Partially Effective** | Reduces 1 tier | **High** |
+| **Critical** | **Ineffective** | 0 tiers (No offset) | **Critical** |
+| **High** | **Effective** | Reduces 2 tiers | **Low** |
+| **High** | **Partially Effective** | Reduces 1 tier | **Moderate** |
+| **High** | **Ineffective** | 0 tiers (No offset) | **High** |
+| **Moderate** | **Effective** | Reduces 2 tiers | **Very Low / Low** |
+| **Moderate** | **Partially Effective** | Reduces 1 tier | **Low** |
+| **Moderate** | **Ineffective** | 0 tiers (No offset) | **Moderate** |
+| **Low** | **Effective / Partially Effective** | Reduces to minimum | **Very Low** |
+| **Low** | **Ineffective** | 0 tiers (No offset) | **Low** |
+
+#### B. Instance-Level Residual Narrative Synthesis (`residual_justification`)
+In addition to the calculated score, the agent (`InherentAssessmentAgent` / `ControlEffectivenessAgent`) generates a reconciled audit narrative (`residual_justification`) using the platform's calculated ratings as the authoritative system of record:
+1. **Reconciles Gross Exposure**: Explains the gross inherent exposure drivers (financial loss thresholds, regulatory enforcement, customer impact).
+2. **Quantifies Mitigation Offset**: Evaluates which portions of the inherent risk are genuinely neutralized by verified effective controls.
+3. **Pinpoints Remaining Exposure**: Specifically identifies residual vulnerabilities caused by failed control tests, single-user bypasses, or unresolved open audit issues.
+4. **Actionable Executive Conclusion**: States whether the remaining risk is acceptable within organizational risk appetite or requires immediate remediation/escalation.
+
+---
+
 ## 🛠️ Postman Quickstart Guide
 
 1. Open **Postman**.
