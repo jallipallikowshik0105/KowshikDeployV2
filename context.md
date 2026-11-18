@@ -1,20 +1,33 @@
 # GRC Agent In-Memory JSON Interface Specification (`context.md`)
 
-This document provides a comprehensive, field-by-field reference guide for sending direct "hard data" JSON payloads to the GRC autonomous multi-agent backend without requiring a live connection to ServiceNow or Salesforce.
+A comprehensive, field-by-field reference guide for sending direct "hard data" JSON payloads to the GRC autonomous multi-agent platform without requiring live database connections to ServiceNow or Salesforce.
 
 ---
 
-## 🏛️ Architecture Overview
+## 📑 Table of Contents
+1. [Architecture Overview](#1-architecture-overview)
+2. [Common HTTP API Envelope](#2-common-http-api-envelope)
+3. [Agent 1: Risk Control Mapping (`risk-control-mapping`)](#3-agent-1-risk-control-mapping)
+4. [Agent 2: Inherent Risk Assessment (`inherent-assessment`)](#4-agent-2-inherent-risk-assessment)
+5. [Agent 3: Control Effectiveness Assessment (`control-effectiveness`)](#5-agent-3-control-effectiveness-assessment)
+6. [Scoring & Calculation Engine](#6-scoring--calculation-engine)
+   * [Control Effectiveness Scoring & Polarity Engine](#61-control-effectiveness-scoring-methodology)
+   * [Residual Risk Scoring & 2D Matrix](#62-residual-risk-scoring--2d-matrix)
+7. [Postman Quickstart Guide](#7-postman-quickstart-guide)
 
-The system uses an **Adapter Pattern (`InMemoryAdapter`)** that acts as an in-memory bridge. 
+---
+
+## 1. Architecture Overview
+
+The system uses an **Adapter Pattern (`InMemoryAdapter`)** that acts as an in-memory execution bridge:
 
 ```text
        [ External Client / Postman / Microservice ]
                            │
-                           ▼ POST /api/run-agent
+                           ▼  POST /api/run-agent
 ┌─────────────────────────────────────────────────────────────┐
-│                 InMemoryAdapter                             │
-│   • Ingests raw JSON data                                   │
+│                    InMemoryAdapter                          │
+│   • Ingests self-contained JSON data payload                │
 │   • Exposes standard BaseGRCAdapter methods:                │
 │     getRisk(), getControlsForEntity(), getControlEvidence() │
 └──────────────────────────┬──────────────────────────────────┘
@@ -24,7 +37,7 @@ The system uses an **Adapter Pattern (`InMemoryAdapter`)** that acts as an in-me
 │                 THE AGENT'S MIND (Untouched)                │
 │   • Multi-turn tool investigation loop                      │
 │   • Domain-specific skills (SKILL-01, SKILL-02, SKILL-07)   │
-│   • Two-pass self-critique & reflection                     │
+│   • Two-pass self-critique & reflection passes              │
 │   • Deterministic evidence hierarchy & veto rules           │
 └──────────────────────────┬──────────────────────────────────┘
                            │
@@ -32,32 +45,32 @@ The system uses an **Adapter Pattern (`InMemoryAdapter`)** that acts as an in-me
                  [ Output JSON Response ]
 ```
 
-**Key Benefit**: The core intelligence, prompts, tool definitions, and reflection passes in `agents.ts` remain 100% untouched while allowing external callers to feed arbitrary datasets dynamically.
+> **Core Guarantee**: All prompts, reasoning loops, tool-calling chains, and reflection heuristics in `agents.ts` remain 100% untouched.
 
 ---
 
-## 🌐 Common HTTP Request Envelope
+## 2. Common HTTP API Envelope
 
-All agents are triggered through the unified endpoint:
-* **Endpoint**: `POST /api/run-agent`
-* **Headers**: `Content-Type: application/json`
+All agents are triggered through a unified endpoint:
+* **Method & URL**: `POST /api/run-agent`
+* **Request Header**: `Content-Type: application/json`
 
 ### Top-Level Envelope Fields
 
-| Field | Type | Required? | Description & Agent Impact |
-|:---|:---:|:---:|:---|
-| `agent` | `string` | **Yes** | Specifies which autonomous agent to execute. Allowed values: <br>• `"risk-control-mapping"`<br>• `"inherent-assessment"`<br>• `"control-effectiveness"` |
-| `sync` | `boolean` | **Yes** | Set to `true` to wait for the complete LLM evaluation and return the result synchronously in the HTTP response. If set to `false`, the server returns a `jobId` for background execution. |
-| `readOnly` | `boolean` | No | Default `false`. If `true`, runs in simulated evaluation mode without writing audit traces. In memory mode, writes are kept in memory regardless. |
-| `data` | `object` | **Yes** | The self-contained payload containing all risk, factor, control, and evidence objects required for the assessment. |
+| Field      | Type      | Required | Description & Behavior |
+| :--------- | :-------: | :------: | :------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`    | `string`  | **Yes**  | Target agent: `"risk-control-mapping"`, `"inherent-assessment"`, or `"control-effectiveness"`.                                                     |
+| `sync`     | `boolean` | **Yes**  | Set `true` to wait synchronously for the complete agent execution and receive the full result immediately. If `false`, returns a background `jobId`.|
+| `readOnly` | `boolean` | No       | Defaults to `false`. When `true`, runs simulation mode without writing audit traces.                                                               |
+| `data`     | `object`  | **Yes**  | Self-contained payload holding all risk, factor, control, test, and issue evidence.                                                               |
 
 ---
 
-# 1. Risk Control Mapping Agent (`risk-control-mapping`)
+## 3. Agent 1: Risk Control Mapping
 
 **Mission**: Evaluates a library of candidate controls against an enterprise risk. It identifies mitigating controls, carries forward existing links, rejects non-mitigating controls with specific business reasons, identifies residual coverage gaps, and suggests new controls to create.
 
-## Input JSON Schema (`data` block)
+### Input JSON Payload (`data` block)
 
 ```json
 {
@@ -101,32 +114,19 @@ All agents are triggered through the unified endpoint:
 }
 ```
 
-### Detailed Field Explanation (`risk-control-mapping`)
+### Field Specification
 
-#### `data.risk` (The Target Risk Object)
-* `id` *(string, optional)*: Unique identifier for the risk (e.g., `RSK-001`). If omitted, the adapter automatically assigns an internal ID.
-* `name` *(string, **required**)*: The formal title of the risk. The LLM uses this to ground the core subject matter of the evaluation.
-* `description` *(string, **required**)*: Full scenario description of the vulnerability, threat actors, and potential impact. The LLM parses this text to extract specific technical and operational criteria that candidate controls must mitigate.
-* `entity` *(string, optional)*: The owning organizational unit or business process (e.g., `"Commercial Banking Operations"`, `"Accounts Payable"`). The agent uses this to filter relevance (controls relevant for Trading might not be relevant for Accounts Payable).
+| Field Path | Type | Required | Description |
+| :--- | :---: | :---: | :--- |
+| `data.risk.id` | `string` | No | Unique risk code (e.g., `RSK-001`). Auto-generated if omitted. |
+| `data.risk.name` | `string` | **Yes** | Risk title grounding the assessment. |
+| `data.risk.description` | `string` | **Yes** | Scenario description evaluated by the LLM to extract mitigation criteria. |
+| `data.risk.entity` | `string` | No | Business unit or legal entity scoping the control applicability. |
+| `data.controls[]` | `array` | **Yes** | Candidate controls to evaluate against the target risk. |
+| `data.alreadyMappedControlIds` | `string[]` | No | Previously linked controls preserved as established baselines. |
+| `data.entityOpenIssues[]` | `array` | No | Historical operational issues reviewed during gap analysis. |
 
-#### `data.controls` (Candidate Control Library)
-An array of controls available in the organization's library to be evaluated against the risk:
-* `id` *(string, **required**)*: Unique identifier of the control (e.g., `CTL-001`).
-* `name` *(string, **required**)*: Title of the mitigating control.
-* `description` *(string, **required**)*: Operational specification of how the control functions. The LLM compares this description against `risk.description` to determine whether it genuinely addresses the core vulnerability.
-* `category` *(string, optional)*: Classification of the control (e.g., `"Financial Controls"`, `"IT Security"`, `"Operational Controls"`).
-
-#### `data.alreadyMappedControlIds` *(array of strings, optional)*
-* An array of control IDs (e.g., `["CTL-002"]`) that were already mapped in previous assessment cycles.
-* **Agent Behavior**: Controls listed here are treated as established baseline links. The agent carries them forward automatically without re-litigating them, but takes them into account when performing the **residual gap analysis**.
-
-#### `data.entityOpenIssues` *(array of objects, optional)*
-* Open audit or operational findings associated with the entity.
-* When the agent calls its internal tool `get_entity_open_issues`, it inspects these records to understand historical operational breakdowns and factor them into its justification.
-
----
-
-## Output JSON Schema (`risk-control-mapping`)
+### Output JSON Response
 
 ```json
 {
@@ -149,7 +149,7 @@ An array of controls available in the organization's library to be evaluated aga
           "sysId": "CTL-001",
           "name": "Dual Authorization for High-Value Wire Transfers",
           "category": "Financial Controls",
-          "reason": "Directly mitigates the risk of unauthorized or fraudulent transfers by requiring independent approval for high-value transactions."
+          "reason": "Directly mitigates unauthorized SWIFT wire transfers by mandating secondary supervisory sign-off."
         }
       ],
       "rejected": [
@@ -157,13 +157,12 @@ An array of controls available in the organization's library to be evaluated aga
           "sysId": "CTL-003",
           "name": "Clean Desk and Screen Lock Policy",
           "category": "Physical Security",
-          "reason": "While good for general hygiene, it does not prevent authorized users from initiating fraudulent SWIFT wires."
+          "reason": "General workstation hygiene control; does not mitigate transactional wire fraud."
         }
       ],
-      "justification": "Detailed executive synthesis explaining why specific controls were picked and others rejected...",
-      "gaps": "Explicit analysis of residual vulnerabilities NOT covered by the matched controls...",
-      "recommendations": "Actionable proposal for new controls to create in the library...",
-      "narrative": "HTML-formatted executive report suitable for audit committee dashboards."
+      "justification": "Detailed executive rationale explaining why controls were selected or rejected...",
+      "gaps": "Residual exposure analysis identifying areas without current control coverage...",
+      "recommendations": "Actionable recommendations for creating new controls in the compliance library..."
     }
   }
 }
@@ -171,11 +170,11 @@ An array of controls available in the organization's library to be evaluated aga
 
 ---
 
-# 2. Inherent Assessment Agent (`inherent-assessment`)
+## 4. Agent 2: Inherent Risk Assessment
 
-**Mission**: Determines the gross inherent risk exposure across orthogonal dimensions (**Impact** and **Likelihood**) before any mitigating controls are taken into account. Evaluates raw loss records, regulatory exams, incident counts, and audit issues against factor-specific guidance rubrics.
+**Mission**: Determines gross inherent risk exposure across orthogonal dimensions (**Impact** and **Likelihood**) prior to applying any mitigating controls. Evaluates financial losses, regulatory enforcement, customer impact, and incident metrics against factor-specific guidance rubrics.
 
-## Input JSON Schema (`data` block)
+### Input JSON Payload (`data` block)
 
 ```json
 {
@@ -184,17 +183,17 @@ An array of controls available in the organization's library to be evaluated aga
   "data": {
     "risk": {
       "name": "Dissemination of misleading information to the market or clients",
-      "description": "Occurs when inaccurate, false, incomplete, or deceptive information is communicated to the market or clients, intentionally or unintentionally.",
-      "entity": "Accounts Payable"
+      "description": "Occurs when inaccurate, false, incomplete, or deceptive information is communicated to the market or clients.",
+      "entity": "Financial Reporting & Investor Relations"
     },
     "assessment": {
       "dimensions": {
         "impact": {
-          "description": "Consequence to the organization if the risk event materializes.",
+          "description": "Severity of impact should this risk materialize.",
           "factors": [
             {
               "id": "FAC-FIN",
-              "name": "Financial",
+              "name": "Financial Impact",
               "guidance": "Critical: >$1M; High: $0.5M–$1M; Moderate: $100k–$500k; Low: <$100k",
               "scale": ["Low", "Moderate", "High", "Critical"],
               "evidence": {
@@ -220,7 +219,7 @@ An array of controls available in the organization's library to be evaluated aga
             {
               "id": "FAC-FREQ",
               "name": "Frequency of Occurrence",
-              "guidance": "Critical: Within last 12 months; High: Expected multiple times per year; Moderate: Once every 1–3 years; Low: Remote (< 5 years)",
+              "guidance": "Critical: Within last 12 months; High: Multiple times per year; Moderate: Once every 1–3 years; Low: Remote (< 5 years)",
               "scale": ["Low", "Moderate", "High", "Critical"],
               "evidence": {
                 "incidentCount": 4
@@ -234,29 +233,7 @@ An array of controls available in the organization's library to be evaluated aga
 }
 ```
 
-### Detailed Field Explanation (`inherent-assessment`)
-
-#### `data.assessment.dimensions`
-Organizes inherent risk into two standard GRC dimensions: **`impact`** and **`likelihood`**.
-
-#### Factor Specification (`factors[]`)
-Every factor defined under `impact` or `likelihood` contains:
-* `id` *(string, **required**)*: Factor code (e.g., `FAC-FIN`, `FAC-REG`).
-* `name` *(string, **required**)*: The dimension name (e.g., `"Financial"`, `"Regulatory & Legal"`, `"Reputational"`, `"Frequency"`).
-* `guidance` *(string, **required**)*: **The scoring rubric.** This is the exact text the agent reads via tool `get_factor_guidance`. You define your organization's specific threshold bands here (e.g., `"Critical: >$1M; High: $0.5M–$1M; Moderate: $100k–$500k; Low: <$100k"`).
-* `scale` *(array of strings, **required**)*: The allowed choices the agent may select (e.g., `["Low", "Moderate", "High", "Critical"]`). The model is strictly constrained to choose an item from this array.
-* `evidence` *(object, **required**)*: Factual records passed directly to the agent's investigation tools:
-  * `historicalLossAmount` *(number)*: Actual dollar losses recorded. Evaluated by `get_financial_evidence`. If `$1,250,000` is passed and guidance states `Critical: >$1M`, the model selects **Critical**. If changed to `$1,000`, the model dynamically selects **Low**.
-  * `lossEventCount` *(number)*: Number of historical loss incidents.
-  * `openAuditIssues` *(number)*: Open formal findings. Evaluated by `get_regulatory_evidence`.
-  * `regulatoryEnforcementActions` *(number)*: Active regulatory fines or consent orders.
-  * `incidentCount` *(number)*: Operational incidents observed. Evaluated by `get_customer_evidence` / `frequency`.
-  * `affectedCustomers` *(number)*: Number of impacted client records.
-  * `mediaMentions` *(number)*: Number of external press reports. Evaluated by `get_reputational_evidence`.
-
----
-
-## Output JSON Schema (`inherent-assessment`)
+### Output JSON Response
 
 ```json
 {
@@ -264,17 +241,24 @@ Every factor defined under `impact` or `likelihood` contains:
   "agent": "inherent-assessment",
   "result": {
     "success": true,
-    "message": "Assessed 8 inherent factors.",
+    "message": "Assessed 3 inherent factors.",
     "details": [
       {
-        "factor": "Financial",
-        "factorSysId": "resp_inherent_FAC-FIN",
+        "factor": "Financial Impact",
+        "factorSysId": "FAC-FIN",
         "action": "assessed",
         "rating": "Critical",
         "score": 4,
-        "justification": "• WHY THIS RATING WAS CHOSEN: Financial evidence shows a total expected loss of $1,250,000 across 2 events, which surpasses the >$1M Critical rubric threshold.\n• HOW ACCURATE & GROUNDED: High confidence. Based on direct loss event evidence.\n• CONCLUSION: The inherent financial risk is Critical.",
-        "comment": "🔍 EMA INVESTIGATION — Inherent Risk Factor Assessment\n\nRating: Critical\nConfidence: Grounded\n...",
-        "auditTrail": "HTML audit card showing tools called (get_factor_guidance → get_financial_evidence)...",
+        "justification": "Direct loss evidence documents $1,250,000 across 2 historical loss events. In accordance with the guidance rubric (Critical: >$1M), the financial impact is rated Critical.",
+        "verified": true
+      },
+      {
+        "factor": "Regulatory & Legal",
+        "factorSysId": "FAC-REG",
+        "action": "assessed",
+        "rating": "Critical",
+        "score": 4,
+        "justification": "Evidence identifies 1 active formal regulatory enforcement action and 2 open audit issues, satisfying the Critical threshold.",
         "verified": true
       }
     ]
@@ -284,13 +268,11 @@ Every factor defined under `impact` or `likelihood` contains:
 
 ---
 
-# 3. Control Effectiveness Agent (`control-effectiveness`)
+## 5. Agent 3: Control Effectiveness Assessment
 
-**Mission**: Evaluates the operating performance of mitigating controls linked to an active risk assessment. Weighs empirical test execution evidence and open issues against the configured rating scale.
+**Mission**: Evaluates the mitigating performance of controls against active risks. Investigates empirical test execution evidence and open issues independently across factors, sums factor scores, and determines the overall control effectiveness score and rating.
 
-## Input JSON Schema (`data` block)
-
-You can structure Control Effectiveness factors in the exact same pattern as Inherent Assessment: each control has its own `factors`, and each factor has its own `name`, `guidance` rubric, `scale`, and factual `evidence`:
+### Input JSON Payload (`data` block)
 
 ```json
 {
@@ -298,42 +280,34 @@ You can structure Control Effectiveness factors in the exact same pattern as Inh
   "sync": true,
   "data": {
     "risk": {
-      "name": "Cross-Border Wire Fraud Exposure",
-      "description": "Risk that internal or external actors initiate fraudulent or unauthorized SWIFT fund transfers bypassing limits.",
+      "name": "Dissemination of misleading information to the market or clients",
+      "description": "Risk that inaccurate, false, incomplete, or deceptive information is communicated to the market or clients.",
       "entity": "Commercial Banking Operations"
     },
     "controls": [
       {
         "id": "CTL-001",
-        "name": "Dual Authorization for High-Value Wire Transfers",
-        "description": "Transfers exceeding $50,000 require independent approval by two authorized managers.",
+        "name": "Dual Authorization and Review for Market Communications",
+        "description": "All public market announcements must be independently verified and approved by compliance prior to release.",
         "factors": [
           {
             "id": "FAC-CTL-DESIGN",
             "name": "Control Design",
-            "guidance": "Effective: Dual authorization policy is mandated on paper with segregation of duties; Ineffective: No independent approval requirement or policy gaps.",
-            "scale": [
-              "Effective",
-              "Needs Improvement",
-              "Ineffective"
-            ],
+            "guidance": "Effective: Control design adequately covers the risk scenario on paper with mandatory dual sign-off; Ineffective: Control design permits single-user bypass.",
+            "scale": ["Effective", "Needs Improvement", "Ineffective"],
             "controlTest": {
               "testNumber": "CT-DES-01",
               "testName": "Design Adequacy Evaluation",
               "status": "Passed",
               "effectiveness": "Effective",
-              "notes": "Policy explicitly mandates segregation of duties above $50k."
+              "notes": "Policy explicitly mandates compliance approval prior to external dissemination."
             }
           },
           {
             "id": "FAC-CTL-OPERATING",
             "name": "Operating Effectiveness",
-            "guidance": "Effective: Operating test passed with 0 exceptions and no open high-severity issues; Ineffective: Operating test failed or open high-priority issues exist.",
-            "scale": [
-              "Effective",
-              "Partially Effective",
-              "Ineffective"
-            ],
+            "guidance": "Effective: Operating tests passed with zero exceptions and 0 open issues; Ineffective: Operating test failed or open high-priority issues exist.",
+            "scale": ["Effective", "Partially Effective", "Ineffective"],
             "controlTest": {
               "testNumber": "CT-OPE-01",
               "testName": "Operating Execution Sample Test",
@@ -342,7 +316,7 @@ You can structure Control Effectiveness factors in the exact same pattern as Inh
               "openIssues": [
                 {
                   "number": "ISS-102",
-                  "desc": "Operating breakdown: Secondary approvals were bypassed during month-end volume spikes.",
+                  "desc": "Operating breakdown: Two market bulletins were released without compliance sign-off during system downtime.",
                   "priority": "High"
                 }
               ]
@@ -355,55 +329,7 @@ You can structure Control Effectiveness factors in the exact same pattern as Inh
 }
 ```
 
-### Detailed Field Explanation (`control-effectiveness`)
-
-#### Evaluation Factors (Two Options Supported)
-You can define factors for controls in two ways:
-
-* **Option A: Explicit Multi-Factor Assessment (`data.controlFactors`)**  
-  Assess each control across multiple distinct factors (e.g. Design AND Operating effectiveness):
-  ```json
-  "controlFactors": [
-    {
-      "id": "FAC-CTL-DESIGN",
-      "name": "Design Effectiveness",
-      "guidance": "Effective: Control design adequately covers the risk mechanism on paper; Ineffective: Control design has structural blindspots.",
-      "scale": ["Effective", "Needs Improvement", "Ineffective"]
-    },
-    {
-      "id": "FAC-CTL-OPERATING",
-      "name": "Operating Effectiveness",
-      "guidance": "Effective: Operating tests passed with 0 sample exceptions; Ineffective: Failed test or open high-priority issues.",
-      "scale": ["Effective", "Partially Effective", "Ineffective"]
-    }
-  ]
-  ```
-* **Option B: Simplified Single Factor Shortcut (`data.ratingScale` + `data.factorGuidance`)**  
-  If you only want a single overall effectiveness factor applied to all controls:
-  * `data.ratingScale` *(array of strings)*: Allowed choices for effectiveness (e.g., `["Effective", "Partially Effective", "Ineffective"]`).
-  * `data.factorGuidance` *(string)*: Evaluation criteria rubric explaining what conditions qualify a control as Effective vs Ineffective.
-
-#### `data.controlsToAssess[]` (Controls to evaluate)
-* `controlId` *(string, **required**)*: Unique identifier of the control.
-* `controlName` *(string, **required**)*: Title of the control.
-* `tests[]` *(array of objects, optional)*: Execution history retrieved by `get_test_evidence`:
-  * `testNumber` *(string)*: Unique identifier of the audit test (e.g., `CT-2026-01`).
-  * `testName` *(string)*: Purpose of the test.
-  * `status` *(string)*: `"Passed"` or `"Failed"`.
-  * `effectiveness` *(string)*: Result rating on the test document.
-  * `sampleSizeTested` *(number)*: Number of samples reviewed.
-  * `sampleExceptions` *(number)*: Number of failures discovered.
-* `openIssues[]` *(array of objects, optional)*: Active deficiencies retrieved by `get_associated_issues`:
-  * `issueNumber` *(string)*: Defect tracking ID.
-  * `description` *(string)*: Specific failure description.
-  * `priority` *(string)*: `"High"`, `"Medium"`, or `"Low"`.
-  * **Evaluation Rule (`SKILL-01`)**: Unclosed high-priority issues represent empirical operating breakdown and override formal passing tests.
-
----
-
-## Output JSON Schema (`control-effectiveness`)
-
-When evaluated, each factor is investigated based on its dedicated evidence (e.g. Design Test vs Operating Test). The agent sums both factor scores to provide the **`overallScore`** and derives the **`overallRating`** for each control:
+### Output JSON Response
 
 ```json
 {
@@ -411,45 +337,36 @@ When evaluated, each factor is investigated based on its dedicated evidence (e.g
   "agent": "control-effectiveness",
   "result": {
     "success": true,
-    "message": "Processed 1 control(s) across 2 factor(s). Overall control score(s): Dual Authorization for High-Value Wire Transfers=3 (Partially Effective).",
+    "message": "Processed 1 control(s) across 2 factor(s). Overall control score(s): Dual Authorization and Review for Market Communications=4 (Partially Effective).",
     "controls": [
       {
-        "control": "Dual Authorization for High-Value Wire Transfers",
+        "control": "Dual Authorization and Review for Market Communications",
         "controlSysId": "CTL-001",
-        "overallScore": 3,
+        "overallScore": 4,
         "overallRating": "Partially Effective",
-        "maxPossibleScore": 5,
+        "maxPossibleScore": 6,
         "minPossibleScore": 2,
-        "scoreBreakdown": "Control Design: 2 (Effective) + Operating Effectiveness: 1 (Ineffective) = 3 (out of 5)",
-        "overallJustification": "Overall control effectiveness score is 3 (Partially Effective), calculated from the sum of assessed factors: Control Design: 2 (Effective) + Operating Effectiveness: 1 (Ineffective) = 3 (out of 5).\n• Control Design assessed as Effective (score: 2).\n• Operating Effectiveness assessed as Ineffective (score: 1).",
+        "scoreBreakdown": "Control Design: 3 (Effective) + Operating Effectiveness: 1 (Ineffective) = 4 (out of 6)",
+        "overallJustification": "Overall control effectiveness score is 4 (Partially Effective), calculated from the sum of assessed factors: Control Design: 3 (Effective) + Operating Effectiveness: 1 (Ineffective) = 4 (out of 6).\n• Control Design assessed as Effective (score: 3).\n• Operating Effectiveness assessed as Ineffective (score: 1).",
         "factors": [
           {
             "factor": "Control Design",
             "factorSysId": "FAC-CTL-DESIGN",
             "rating": "Effective",
-            "score": 2,
-            "justification": "Control design test CT-DES-01 validated that dual authorization policy is mandated with clear segregation of duties above $50k. Architecture prevents single-user bypass."
+            "score": 3,
+            "justification": "Design adequacy test CT-DES-01 passed, validating that dual approval is enforced with zero bypass options."
           },
           {
             "factor": "Operating Effectiveness",
             "factorSysId": "FAC-CTL-OPERATING",
             "rating": "Ineffective",
             "score": 1,
-            "justification": "Operating sample test CT-OPE-01 failed. Additionally, open High-priority issue ISS-102 documents that secondary approvals were bypassed during month-end spikes, confirming empirical operational breakdown."
+            "justification": "Operating sample test CT-OPE-01 failed due to open High-priority issue ISS-102 confirming 2 unapproved market bulletins."
           }
         ],
         "action": "assessed",
         "verified": true,
         "readOnly": false
-      }
-    ],
-    "details": [
-      {
-        "control": "Dual Authorization for High-Value Wire Transfers",
-        "controlSysId": "CTL-001",
-        "overallScore": 3,
-        "overallRating": "Partially Effective",
-        "factors": [ ... ]
       }
     ]
   }
@@ -458,91 +375,112 @@ When evaluated, each factor is investigated based on its dedicated evidence (e.g
 
 ---
 
-## 📐 Scoring & Calculation Methodology Reference
+## 6. Scoring & Calculation Engine
 
-### 1. Control Effectiveness Scoring Methodology
+### 6.1 Control Effectiveness Scoring Methodology
 
-The Control Effectiveness score evaluates how well mitigating controls reduce risk exposure based on empirical evidence.
+The Control Effectiveness engine evaluates empirical audit testing against qualitative scales, translates findings into numerical scores, and calculates overall ratings.
 
-#### A. Factor Numerical Scoring & Polarity Mapping
-Each control is decomposed into factors (typically **Control Design** and **Operating Effectiveness**). Scales can be 2-point or 3-point:
+#### A. Factor Polarity & Weight Mapping
 
-| Rating Label | 3-Point Scale | 2-Point Scale | GRC Definition |
-| :--- | :---: | :---: | :--- |
-| **Effective** | **3** | **2** | Full operational & design compliance, 0 exceptions, 0 open issues. |
-| **Partially Effective / Needs Improvement** | **2** | — | Minor design or operational deficiencies; partial sample exceptions. |
-| **Ineffective** | **1** | **1** | Control failure, single-user bypass, or open high-priority issues. |
+Regardless of the order in which scales are provided, the system enforces **GRC Standard Polarity** (higher numerical score = stronger control mitigation):
 
-* **Smart Polarity Guard**: Regardless of whether an input scale is written Best-to-Worst (`["Effective", "Ineffective"]`) or Worst-to-Best (`["Ineffective", "Effective"]`), `Effective` is always the highest score, and `Ineffective` is always the lowest baseline (`1`).
+| Rating Scale Label | 3-Point Scale | 2-Point Scale | Meaning in GRC |
+| :----------------- | :-----------: | :-----------: | :------------------------------------------------------------------ |
+| **Effective**      | **3**         | **2**         | Full operational/design compliance, 0 exceptions, 0 open issues.   |
+| **Partially Effective / Needs Improvement** | **2** | — | Minor deficiencies, partial sample exceptions, low-severity items. |
+| **Ineffective**    | **1**         | **1**         | Test failure, single-user bypass, or open high-priority issues.     |
 
-#### B. Independent Evidence Evaluation
-* **Control Design**: Investigated via tools (`get_control_details`, `get_test_evidence`) against architectural design specifications, dual-authorization mandates, and segregation of duties.
-* **Operating Effectiveness**: Investigated via tools (`get_test_evidence`, `get_associated_issues`) against empirical sample testing, defect counts, and open GRC issues.
+* **Smart Polarity Guard**: Whether passed as `["Effective", "Ineffective"]` or `["Ineffective", "Effective"]`, `Effective` is always mapped to the highest score, and `Ineffective` is anchored to `1`.
 
-#### C. Score Summation Formula
-$$\text{Overall Control Score} = \sum_{i=1}^{N} \text{Score}(\text{Factor}_i)$$
-For a standard 2-factor control on a 3-point scale ($1$ to $3$):
-* **Min Possible Score**: $1 + 1 = \mathbf{2}$ *(Both factors Ineffective)*
-* **Max Possible Score**: $3 + 3 = \mathbf{6}$ *(Both factors Effective)*
+#### B. Independent Per-Factor Evidence Evaluation
+* **Control Design**: Tested against design documentation, separation of duties, and structural bypass rules (`CT-DES`).
+* **Operating Effectiveness**: Tested against operational sample exceptions, defect rates, and open issue tracking (`CT-OPE`).
 
-#### D. Overall Rating Derivation
-1. **Deterministic Hard-Veto Rules**:
-   * **All Ineffective**: If all evaluated factors are rated `Ineffective`, the overall rating is strictly **`"Ineffective"`**.
-   * **All Effective**: If all evaluated factors are rated `Effective`, the overall rating is strictly **`"Effective"`**.
-2. **Normalized Effectiveness Ratio (for Mixed Scores)**:
-   $$\text{Ratio} = \frac{\text{Overall Score} - \text{Min Possible Score}}{\text{Max Possible Score} - \text{Min Possible Score}}$$
-   * **$\text{Ratio} \ge 0.75$ (75%–100%)**: $\rightarrow$ **`"Effective"`**
-   * **$0.35 < \text{Ratio} < 0.75$ (36%–74%)**: $\rightarrow$ **`"Partially Effective"`**
-   * **$\text{Ratio} \le 0.35$ (0%–35%)**: $\rightarrow$ **`"Ineffective"`**
+#### C. Control Score Summation Formula
+
+The overall control score is the exact sum of all assessed factor scores:
+
+```text
+Overall Control Score = Factor_1_Score + Factor_2_Score + ... + Factor_N_Score
+```
+
+For a 2-factor control using standard 3-point scales ($1$ to $3$):
+* **Minimum Possible Score**: $1 + 1 =$ **`2`** *(Both factors Ineffective)*
+* **Maximum Possible Score**: $3 + 3 =$ **`6`** *(Both factors Effective)*
+
+#### D. Overall Rating Derivation Logic
+
+```text
+                         [ Assessed Factor Results ]
+                                      │
+              ┌───────────────────────┴───────────────────────┐
+              ▼                                               ▼
+    Are ALL factors Ineffective?                    Are ALL factors Effective?
+              │                                               │
+             YES ──► Rating = "Ineffective"                  YES ──► Rating = "Effective"
+              │                                               │
+              NO                                              NO
+              └───────────────────────┬───────────────────────┘
+                                      ▼
+                        Compute Normalized Ratio:
+              Ratio = (Overall Score - Min) / (Max - Min)
+                                      │
+             ┌────────────────────────┼────────────────────────┐
+             ▼                        ▼                        ▼
+       Ratio >= 0.75            0.35 < Ratio < 0.75       Ratio <= 0.35
+             │                        │                        │
+     "Effective"             "Partially Effective"       "Ineffective"
+```
 
 ---
 
-### 2. Residual Risk Scoring & Justification Methodology
+### 6.2 Residual Risk Scoring & 2D Matrix
 
-Residual risk represents the **net exposure that remains after mitigating controls are applied against gross inherent risk**.
+Residual risk is the **net exposure that remains after mitigating controls are applied against gross inherent risk**:
 
-$$\text{Residual Risk} = \text{Inherent Risk} - \text{Control Effectiveness Mitigation}$$
+```text
+Residual Risk Exposure = Inherent Risk Exposure - Control Effectiveness Mitigation
+```
 
-#### A. The 2D GRC Residual Matrix (ServiceNow RAM / Wissda FEM Standard)
-The platform derives the calculated residual rating by intersecting the **Inherent Risk Rating** with the **Overall Control Effectiveness**:
+#### A. Standard 2D GRC Residual Matrix (ServiceNow RAM & Wissda FEM)
 
-| Inherent Risk Rating | Overall Control Effectiveness | Mitigation Offset | Calculated Residual Rating |
-| :--- | :--- | :---: | :--- |
-| **Critical** | **Effective** | Reduces 2 tiers | **Moderate** |
-| **Critical** | **Partially Effective** | Reduces 1 tier | **High** |
-| **Critical** | **Ineffective** | 0 tiers (No offset) | **Critical** |
-| **High** | **Effective** | Reduces 2 tiers | **Low** |
-| **High** | **Partially Effective** | Reduces 1 tier | **Moderate** |
-| **High** | **Ineffective** | 0 tiers (No offset) | **High** |
-| **Moderate** | **Effective** | Reduces 2 tiers | **Very Low / Low** |
-| **Moderate** | **Partially Effective** | Reduces 1 tier | **Low** |
-| **Moderate** | **Ineffective** | 0 tiers (No offset) | **Moderate** |
-| **Low** | **Effective / Partially Effective** | Reduces to minimum | **Very Low** |
-| **Low** | **Ineffective** | 0 tiers (No offset) | **Low** |
+The platform determines the final residual risk rating by intersecting the **Inherent Risk Rating** with the **Overall Control Effectiveness**:
+
+| Inherent Risk Rating | Overall Control Effectiveness | Mitigation Band Offset | Calculated Residual Rating |
+| :------------------- | :---------------------------- | :--------------------: | :------------------------- |
+| **Critical**         | **Effective**                 | Reduces 2 Tiers        | **Moderate**               |
+| **Critical**         | **Partially Effective**       | Reduces 1 Tier         | **High**                   |
+| **Critical**         | **Ineffective**               | 0 Tiers (No Offset)    | **Critical** *(Unchanged)* |
+| **High**             | **Effective**                 | Reduces 2 Tiers        | **Low**                    |
+| **High**             | **Partially Effective**       | Reduces 1 Tier         | **Moderate**               |
+| **High**             | **Ineffective**               | 0 Tiers (No Offset)    | **High** *(Unchanged)*     |
+| **Moderate**         | **Effective**                 | Reduces 2 Tiers        | **Very Low / Low**         |
+| **Moderate**         | **Partially Effective**       | Reduces 1 Tier         | **Low**                    |
+| **Moderate**         | **Ineffective**               | 0 Tiers (No Offset)    | **Moderate** *(Unchanged)* |
+| **Low**              | **Effective / Partial**       | Reduces to Floor       | **Very Low**               |
+| **Low**              | **Ineffective**               | 0 Tiers (No Offset)    | **Low** *(Unchanged)*      |
 
 #### B. Instance-Level Residual Narrative Synthesis (`residual_justification`)
-In addition to the calculated score, the agent (`InherentAssessmentAgent` / `ControlEffectivenessAgent`) generates a reconciled audit narrative (`residual_justification`) using the platform's calculated ratings as the authoritative system of record:
-1. **Reconciles Gross Exposure**: Explains the gross inherent exposure drivers (financial loss thresholds, regulatory enforcement, customer impact).
-2. **Quantifies Mitigation Offset**: Evaluates which portions of the inherent risk are genuinely neutralized by verified effective controls.
-3. **Pinpoints Remaining Exposure**: Specifically identifies residual vulnerabilities caused by failed control tests, single-user bypasses, or unresolved open audit issues.
-4. **Actionable Executive Conclusion**: States whether the remaining risk is acceptable within organizational risk appetite or requires immediate remediation/escalation.
+
+In addition to matrix lookup, the agent synthesizes an audit-ready executive narrative addressing four core pillars:
+1. **Gross Inherent Drivers**: Reconciles the initial loss and regulatory drivers.
+2. **Control Offset**: Quantifies which portions of the risk are actively neutralized by verified controls.
+3. **Vulnerability Gaps**: Isolates remaining exposures caused by failed control tests or open audit issues.
+4. **Executive Recommendation**: Recommends risk acceptance or immediate executive remediation.
 
 ---
 
-## 🛠️ Postman Quickstart Guide
+## 7. Postman Quickstart Guide
 
-1. Open **Postman**.
-2. Create a new request:
+1. Open **Postman** and create a new request:
    * **Method**: `POST`
    * **URL**: `https://kowshik-deploy-v2.vercel.app/api/run-agent`
-3. Click on the **Headers** tab:
-   * Key: `Content-Type`, Value: `application/json`
-4. Click on the **Body** tab:
+2. **Headers Tab**:
+   * `Content-Type`: `application/json`
+3. **Body Tab**:
    * Select **`raw`** $\rightarrow$ **`JSON`**.
-   * Paste any of the three complete payloads above.
-5. Hit **Send**.
+   * Paste any of the three complete payloads provided above.
+4. Click **Send**.
 
-### Troubleshooting Tips:
-* **Always set `"sync": true`**: Ensures Postman waits for the evaluation and receives the full decision in the immediate response instead of an asynchronous `jobId`.
-* **Diagnostics block**: In memory mode, the top of the output will return `"platform": "in_memory"`, confirming that no database queries were triggered.
-
+> **Tip**: Always include `"sync": true` to receive the full structured evaluation synchronously in Postman.
