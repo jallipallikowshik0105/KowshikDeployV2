@@ -10,6 +10,7 @@ import { Risk, Control, TestEvidence, Factor } from './models';
 import { AgentTracer } from './tracer';
 import { FieldMetadataUtils } from './field_metadata_utils';
 import { promptLoader } from './markdown_prompt_loader';
+import { getEvidenceDisplayName } from '../adapters/reviewed_input_adapter';
 
 // ============================================================================
 // Helper: Determinstic Evidence Fingerprinting
@@ -264,6 +265,8 @@ export class ControlEffectivenessAgent {
         .join('\n');
 
       let formattedSources = '';
+      const evidenceNameMap = new Map<string, string>();
+
       for (const src of (task.reviewed_sources || [])) {
         formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
         if (src.instruction_text) {
@@ -274,7 +277,9 @@ export class ControlEffectivenessAgent {
           for (const rec of src.evidence_records) {
             const recId = rec.record_id || rec.sys_id || rec.id;
             if (recId && allowedIds.has(recId)) {
-              formattedSources += `  - Record ID: ${recId} | Data: ${JSON.stringify(rec)}\n`;
+              const displayName = getEvidenceDisplayName(rec, recId);
+              evidenceNameMap.set(recId, displayName);
+              formattedSources += `  - Record [ID: ${recId} | Name/Identifier: "${displayName}"]: ${JSON.stringify(rec)}\n`;
             }
           }
         }
@@ -287,7 +292,8 @@ export class ControlEffectivenessAgent {
         '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
         '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
         '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
-        '5. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+        '5. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
+        '6. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
       ].join('\n');
 
       const isDesign = (task.factor_name || task.factor_id || '').toLowerCase().includes('design');
@@ -322,8 +328,8 @@ export class ControlEffectivenessAgent {
         ``,
         `TASK:`,
         isDesign
-          ? `Determine the design effectiveness rating band for this control strictly based on the reviewed sources, control description, and guidance rubric. Provide a clear rationale citing the allowed evidence IDs or instructions.`
-          : `Determine the operating effectiveness rating band for this control strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
+          ? `Determine the design effectiveness rating band for this control strictly based on the reviewed sources, control description, and guidance rubric. In your justification, cite evidence by Name (or Number if no Name exists; only ID if neither exists).`
+          : `Determine the operating effectiveness rating band for this control strictly based on the reviewed sources. In your justification, cite evidence by Name (or Number if no Name exists; only ID if neither exists).`
       ].join('\n');
 
       const schema = {
@@ -379,12 +385,23 @@ export class ControlEffectivenessAgent {
         ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))
         : [];
 
+      // Clean justification to replace any raw hex sys_ids with their human-readable display name (Name -> Number -> ID)
+      let cleanJustification = evaluation.justification || '';
+      for (const [recId, displayName] of evidenceNameMap.entries()) {
+        if (recId && displayName && recId.toLowerCase() !== displayName.toLowerCase()) {
+          const escapedId = recId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const formattedDisplay = displayName.includes(' ') ? `"${displayName}"` : displayName;
+          cleanJustification = cleanJustification.replace(new RegExp(`\\b${escapedId}\\b`, 'g'), formattedDisplay);
+        }
+      }
+      cleanJustification = cleanJustification.replace(/\s{2,}/g, ' ').trim();
+
       await this.adapter.writeControlEffectiveness(
         task.item_key || task.control_id,
         finalScore,
         finalRating,
-        evaluation.justification,
-        evaluation.justification,
+        cleanJustification,
+        cleanJustification,
         '',
         ''
       );
@@ -400,7 +417,7 @@ export class ControlEffectivenessAgent {
         rating: finalRating,
         score: finalScore,
         confidence: 'Grounded (Reviewed Input Only)',
-        justification: evaluation.justification,
+        justification: cleanJustification,
         cited_evidence_ids: citedIds,
         sources_used: evaluation.sources_used || (task.reviewed_sources || []).map((s: any) => s.source_key)
       };
@@ -1473,6 +1490,8 @@ export class InherentAssessmentAgent {
         .join('\n');
 
       let formattedSources = '';
+      const evidenceNameMap = new Map<string, string>();
+
       for (const src of (task.reviewed_sources || [])) {
         formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
         if (src.instruction_text) {
@@ -1483,7 +1502,9 @@ export class InherentAssessmentAgent {
           for (const rec of src.evidence_records) {
             const recId = rec.record_id || rec.sys_id || rec.id;
             if (recId && allowedIds.has(recId)) {
-              formattedSources += `  - Record ID: ${recId} | Data: ${JSON.stringify(rec)}\n`;
+              const displayName = getEvidenceDisplayName(rec, recId);
+              evidenceNameMap.set(recId, displayName);
+              formattedSources += `  - Record [ID: ${recId} | Name/Identifier: "${displayName}"]: ${JSON.stringify(rec)}\n`;
             }
           }
         }
@@ -1496,7 +1517,8 @@ export class InherentAssessmentAgent {
         '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
         '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
         '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
-        '5. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+        '5. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
+        '6. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
       ].join('\n');
 
       const prompt = [
@@ -1524,7 +1546,7 @@ export class InherentAssessmentAgent {
         formattedSources || '(No reviewed evidence records provided)',
         ``,
         `TASK:`,
-        `Determine the rating band for this inherent factor strictly based on the reviewed sources. Provide a clear rationale citing the allowed evidence IDs.`
+        `Determine the rating band for this inherent factor strictly based on the reviewed sources. In your justification, cite evidence by Name (or Number if no Name exists; only ID if neither exists).`
       ].join('\n');
 
       const schema = {
@@ -1578,12 +1600,23 @@ export class InherentAssessmentAgent {
         ? evaluation.cited_evidence_ids.filter((id: string) => allowedIds.has(id))
         : [];
 
+      // Clean justification to replace any raw hex sys_ids with their human-readable display name (Name -> Number -> ID)
+      let cleanJustification = evaluation.justification || '';
+      for (const [recId, displayName] of evidenceNameMap.entries()) {
+        if (recId && displayName && recId.toLowerCase() !== displayName.toLowerCase()) {
+          const escapedId = recId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const formattedDisplay = displayName.includes(' ') ? `"${displayName}"` : displayName;
+          cleanJustification = cleanJustification.replace(new RegExp(`\\b${escapedId}\\b`, 'g'), formattedDisplay);
+        }
+      }
+      cleanJustification = cleanJustification.replace(/\s{2,}/g, ' ').trim();
+
       await this.adapter.writeInherentFactor(
         task.item_key || task.factor_id,
         finalScore,
         finalRating,
-        evaluation.justification,
-        evaluation.justification,
+        cleanJustification,
+        cleanJustification,
         ''
       );
 
@@ -1595,7 +1628,7 @@ export class InherentAssessmentAgent {
         rating: finalRating,
         score: finalScore,
         confidence: 'Grounded (Reviewed Input Only)',
-        justification: evaluation.justification,
+        justification: cleanJustification,
         cited_evidence_ids: citedIds,
         sources_used: evaluation.sources_used || (task.reviewed_sources || []).map((s: any) => s.source_key)
       };

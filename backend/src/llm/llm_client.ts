@@ -127,6 +127,15 @@ export class GeminiLLMClient extends BaseLLMClient {
       return parsed;
     } catch (error: any) {
       console.error('[GeminiLLMClient] HTTP Error calling Gemini API:', error?.response?.data || error.message);
+      if (process.env.DEEPINFRA_API_KEY) {
+        console.log('[GeminiLLMClient] Seamlessly falling back to DeepInfra for structured output...');
+        const deepInfra = new DeepInfraLLMClient();
+        return await deepInfra.generateStructuredOutput<T>(prompt, systemInstruction, schema);
+      } else if (process.env.GROQ_API_KEY) {
+        console.log('[GeminiLLMClient] Seamlessly falling back to Groq for structured output...');
+        const groq = new GroqLLMClient();
+        return await groq.generateStructuredOutput<T>(prompt, systemInstruction, schema);
+      }
       console.log('[GeminiLLMClient] Falling back to simulation logic due to API error.');
       recordSpan('llm.generate', t0, 'fallback', {
         model: this.model,

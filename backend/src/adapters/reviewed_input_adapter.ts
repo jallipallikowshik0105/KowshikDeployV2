@@ -6,6 +6,95 @@ export interface GuidanceBandItem {
   text: string;
 }
 
+export function extractDisplayString(val: any): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof val === 'number') {
+    return String(val);
+  }
+  if (typeof val === 'object') {
+    if (val.display_value && typeof val.display_value === 'string' && val.display_value.trim().length > 0) {
+      return val.display_value.trim();
+    }
+    if (val.value && typeof val.value === 'string' && val.value.trim().length > 0) {
+      return val.value.trim();
+    }
+  }
+  return null;
+}
+
+export function isGenericHexId(str: string): boolean {
+  return /^[0-9a-f]{32}$/i.test(str.trim());
+}
+
+/**
+ * Resolves an evidence record's display identifier according to strict priority:
+ * 1. Name (if exists and not a 32-hex ID)
+ * 2. Number (if exists and not a 32-hex ID)
+ * 3. Record ID (fallback)
+ */
+export function getEvidenceDisplayName(rec: any, fallbackId?: string): string {
+  if (!rec || typeof rec !== 'object') {
+    return fallbackId || '';
+  }
+
+  // 1. Name candidates (Priority 1)
+  const nameCandidates = [
+    rec.name,
+    rec.short_description,
+    rec.test_name,
+    rec.exam_name,
+    rec.issue_name,
+    rec.title,
+    rec.document_name,
+    rec.event_name,
+    rec.finding_name,
+    rec.u_name,
+    rec.u_short_description,
+    rec.control_name
+  ];
+  for (const candidate of nameCandidates) {
+    const str = extractDisplayString(candidate);
+    if (str && str.length > 0 && !isGenericHexId(str)) {
+      return str;
+    }
+  }
+
+  // 2. Number candidates (Priority 2)
+  const numberCandidates = [
+    rec.number,
+    rec.num,
+    rec.test_number,
+    rec.issue_number,
+    rec.exam_number,
+    rec.finding_number,
+    rec.task_number,
+    rec.code,
+    rec.u_number,
+    rec.control_num
+  ];
+  for (const candidate of numberCandidates) {
+    const str = extractDisplayString(candidate);
+    if (str && str.length > 0 && !isGenericHexId(str)) {
+      return str;
+    }
+  }
+
+  // 3. Fallback to ID (Priority 3)
+  const idCandidates = [rec.record_id, rec.sys_id, rec.id, fallbackId];
+  for (const candidate of idCandidates) {
+    const str = extractDisplayString(candidate);
+    if (str && str.length > 0) {
+      return str;
+    }
+  }
+
+  return 'Unknown Evidence';
+}
+
 export interface ReviewedSource {
   source_key: string;
   source_name: string;
@@ -392,11 +481,13 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           for (const rec of src.evidence_records) {
             const recId = rec.record_id || rec.sys_id || rec.id;
             if (recId && allowed.has(recId)) {
+              const displayName = getEvidenceDisplayName(rec, recId);
+              const displayNumber = rec.number || rec.num || rec.test_number || rec.issue_number || rec.exam_number || recId;
               if (src.binding_type === 'table' && (src.table_name?.includes('test') || rec.test_name || rec.sample_size !== undefined)) {
                 tests.push({
                   sysId: recId,
-                  number: recId,
-                  name: rec.test_name || src.source_name,
+                  number: displayNumber,
+                  name: displayName,
                   state: rec.state || 'Closed Complete',
                   effectiveness: rec.effectiveness || (rec.status === 'Passed' ? 'Effective' : 'Ineffective'),
                   status: rec.status || 'Passed',
@@ -407,8 +498,8 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
               } else {
                 openIssues.push({
                   sysId: recId,
-                  number: recId,
-                  desc: rec.description || rec.rationale || JSON.stringify(rec),
+                  number: displayNumber,
+                  desc: rec.short_description || rec.description || rec.rationale || JSON.stringify(rec),
                   state: rec.status || rec.state || 'Open',
                   priority: rec.severity || 'High'
                 });
