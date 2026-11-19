@@ -2194,7 +2194,12 @@ export class InherentAssessmentAgent {
     const executeTool = async (name: string, _args: any): Promise<any> => {
       switch (name) {
         case 'get_factor_guidance':
-          return { name: factor.factorName, description: factor.factorDesc || 'N/A', guidance: factor.guidance || '(no rubric provided — use professional judgment based on the factor name)' };
+          return {
+            name: factor.factorName,
+            description: factor.factorDesc || 'N/A',
+            guidance: factor.guidance || '(no rubric provided — use professional judgment based on the factor name)',
+            ...(factor.evidence ? { attached_evidence: factor.evidence } : {})
+          };
         case 'get_entity_issues': {
           if (entityIssues.length === 0) return { issues: [], note: `No unresolved issues found on this risk's ${entityLabel.toLowerCase()}.` };
           const directCount = entityIssues.filter(i => (i as any).isDirectLink === true).length;
@@ -2239,7 +2244,7 @@ export class InherentAssessmentAgent {
     };
 
     // Prompt and system instruction are defined in agents.md (InherentAssessmentAgent) and skills.md (SKILL-02)
-    const initialPrompt = promptLoader.getInherentFactorPrompt({
+    let initialPrompt = promptLoader.getInherentFactorPrompt({
       riskName: risk.name,
       riskDesc: risk.description || 'N/A',
       entityLabel,
@@ -2247,6 +2252,10 @@ export class InherentAssessmentAgent {
       factorName: factor.factorName,
       choiceStr
     });
+
+    if (factor.evidence) {
+      initialPrompt += `\n\nATTACHED FACTOR EVIDENCE:\n${JSON.stringify(factor.evidence, null, 2)}\nEvaluate this attached evidence against the guidance criteria retrieved via get_factor_guidance when determining the rating.`;
+    }
 
     tracer.log('REQUEST', {
       factor: factor.factorName,

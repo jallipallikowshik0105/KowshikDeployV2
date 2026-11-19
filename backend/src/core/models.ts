@@ -73,7 +73,8 @@ export const FactorSchema = z.object({
   factorDesc: z.string().default(''),
   guidance: z.string().default(''),
   choiceList: z.array(z.string()),
-  choiceMap: z.record(z.string(), z.number()) // maps label -> numeric score
+  choiceMap: z.record(z.string(), z.number()), // maps label -> numeric score
+  evidence: z.any().optional()
 });
 export type Factor = z.infer<typeof FactorSchema>;
 

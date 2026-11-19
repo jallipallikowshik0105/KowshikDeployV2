@@ -500,36 +500,94 @@ export class InMemoryAdapter extends BaseGRCAdapter {
         factorDesc: fDesc,
         guidance,
         choiceList,
-        choiceMap
+        choiceMap,
+        evidence: f.evidence || null
       });
 
       // Populate evidence if attached directly to factor
-      if (f.evidence) {
-        if (f.evidence.historicalLossAmount !== undefined || f.evidence.lossEventCount !== undefined) {
-          this.financialEvents.push({
-            name: `${fName} Loss Incident`,
-            expected_loss: f.evidence.historicalLossAmount || 0,
-            impact: f.evidence.lossEventCount ? `${f.evidence.lossEventCount} event(s)` : 'Significant',
-            discovered_on: new Date().toISOString().substring(0, 10)
-          });
+      if (f.evidence && typeof f.evidence === 'object') {
+        // 1. Issues / Audit Findings normalization (handles openAuditIssues, Issues, issues, findingCount, etc.)
+        let issueCount = 0;
+        for (const [key, val] of Object.entries(f.evidence)) {
+          const kLower = key.toLowerCase().replace(/[^a-z]/g, '');
+          if (kLower.includes('issue') || kLower.includes('finding')) {
+            if (typeof val === 'number') {
+              issueCount = val;
+            } else if (typeof val === 'string') {
+              const parsed = parseInt(val.trim(), 10);
+              if (!isNaN(parsed)) issueCount = parsed;
+            }
+          }
         }
-        if (f.evidence.openAuditIssues !== undefined || f.evidence.regulatoryEnforcementActions !== undefined) {
-          const findings = f.evidence.openAuditIssues || 0;
-          for (let i = 0; i < findings; i++) {
+        if (f.evidence.openAuditIssues !== undefined) {
+          issueCount = Number(f.evidence.openAuditIssues) || issueCount;
+        }
+
+        if (issueCount > 0) {
+          for (let i = 0; i < issueCount; i++) {
+            const issueItem = {
+              desc: `${fName} Unresolved Audit Finding #${i + 1}`,
+              state: 'Open',
+              number: `ISS-${String(i + 1).padStart(3, '0')}`,
+              priority: 'High',
+              isDirectLink: true
+            };
+            this.entityIssues.push(issueItem);
             this.grcIssues.push({
-              name: `Supervisory Audit Finding #${i + 1}`,
+              name: `${fName} Finding #${i + 1}`,
               severity: 'Formal Finding',
               remediation_status: 'Open'
             });
           }
-          if (f.evidence.regulatoryEnforcementActions) {
-            this.grcIssues.push({
-              name: `Formal Regulatory Enforcement Action`,
-              severity: 'Enforcement Action',
-              remediation_status: 'Under Investigation'
-            });
+        }
+        if (f.evidence.regulatoryEnforcementActions) {
+          this.grcIssues.push({
+            name: `Formal Regulatory Enforcement Action`,
+            severity: 'Enforcement Action',
+            remediation_status: 'Under Investigation'
+          });
+        }
+
+        // 2. Financial Loss normalization (handles historicalLossAmount, Financial loss, loss, amount, cost, etc. as numbers or "$3million", "3M")
+        let lossAmount = 0;
+        for (const [key, val] of Object.entries(f.evidence)) {
+          const kLower = key.toLowerCase().replace(/[^a-z]/g, '');
+          if (kLower.includes('loss') || kLower.includes('financial') || kLower.includes('amount') || kLower.includes('cost')) {
+            if (typeof val === 'number') {
+              lossAmount = val;
+            } else if (typeof val === 'string') {
+              const lower = val.toLowerCase().replace(/[\$,]/g, '').trim();
+              if (lower.includes('billion') || lower.endsWith('b')) {
+                const num = parseFloat(lower.replace(/billion|b/g, '').trim());
+                lossAmount = (isNaN(num) ? 0 : num) * 1000000000;
+              } else if (lower.includes('million') || lower.endsWith('m')) {
+                const num = parseFloat(lower.replace(/million|m/g, '').trim());
+                lossAmount = (isNaN(num) ? 0 : num) * 1000000;
+              } else if (lower.includes('thousand') || lower.endsWith('k')) {
+                const num = parseFloat(lower.replace(/thousand|k/g, '').trim());
+                lossAmount = (isNaN(num) ? 0 : num) * 1000;
+              } else {
+                const num = parseFloat(lower);
+                if (!isNaN(num)) lossAmount = num;
+              }
+            }
           }
         }
+        if (f.evidence.historicalLossAmount !== undefined) {
+          lossAmount = Number(f.evidence.historicalLossAmount) || lossAmount;
+        }
+
+        if (lossAmount > 0 || f.evidence.lossEventCount !== undefined) {
+          this.financialEvents.push({
+            name: `${fName} Loss Incident`,
+            expected_loss: lossAmount,
+            impact: f.evidence.lossEventCount ? `${f.evidence.lossEventCount} event(s)` : `${lossAmount >= 1000000 ? '$' + (lossAmount / 1000000) + 'M' : '$' + lossAmount} Loss`,
+            discovered_on: new Date().toISOString().substring(0, 10),
+            isDirectLink: true
+          });
+        }
+
+        // 3. Customer Incidents
         if (f.evidence.affectedCustomers !== undefined || f.evidence.incidentCount !== undefined) {
           this.incidents.push({
             name: `${fName} Customer Incident`,
@@ -539,6 +597,8 @@ export class InMemoryAdapter extends BaseGRCAdapter {
             state: 'Active'
           });
         }
+
+        // 4. Reputational / Media Mentions
         if (f.evidence.mediaMentions !== undefined) {
           this.externalEvents.push({
             name: `${fName} External Press Coverage`,
