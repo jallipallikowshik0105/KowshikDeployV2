@@ -15,7 +15,6 @@ This document serves as the canonical technical specification for the **AI Evalu
 5. [Agent 2: Inherent Risk Assessment Specification](#5-agent-2-inherent-risk-assessment-specification)
 6. [Agent 3: Control Effectiveness Assessment Specification](#6-agent-3-control-effectiveness-assessment-specification)
 7. [Scoring, Summation & Residual Risk Matrix](#7-scoring-summation--residual-risk-matrix)
-8. [AI Evals Benchmark & Golden Test Suite](#8-ai-evals-benchmark--golden-test-suite)
 
 ---
 
@@ -648,52 +647,3 @@ $$\text{Residual Risk} = \text{Inherent Exposure} - \text{Overall Control Mitiga
 | **High** | **Effective** | Reduces 2 tiers | **Low** |
 | **High** | **Partially Effective** | Reduces 1 tier | **Moderate** |
 | **High** | **Ineffective** | 0 tiers (No mitigation) | **High** *(Unmitigated)* |
-
----
-
-## 8. AI Evals Benchmark & Golden Test Suite
-
-### A. The 4 Quantitative Evals Metrics
-
-| Metric | Target | Evaluation Method |
-| :--- | :---: | :--- |
-| **1. Classification Accuracy** | **$\ge 98\%$** | Does the model pick the exact rubric tier for given evidence counts across 50+ benchmark cases? |
-| **2. Faithfulness / Groundedness** | **$100\%$** | Zero hallucinations; every claim in the justification traces to an input evidence record. |
-| **3. Citation Precision & Recall** | **$100\%$** | Cites records by Name $\rightarrow$ Number $\rightarrow$ ID priority without leaking raw 32-character hex keys. |
-| **4. Negative Distractor Immunity** | **$100\%$** | Unrelated entity issues are ignored (`is_directly_linked_to_this_risk: false`). |
-
-### B. Automated Postman / Newman Evals Test Script
-
-Add this to the **Tests** tab of your Postman request to automatically validate runs:
-
-```javascript
-pm.test("Status code is 200 OK", function () {
-    pm.response.to.have.status(200);
-});
-
-const res = pm.response.json();
-
-pm.test("Evals Metric 1: Deterministic Score Summation", function () {
-    const ctrl = res.result.controls[0];
-    const designScore = ctrl.factors.find(f => f.factor.includes("Design")).score;
-    const opeScore = ctrl.factors.find(f => f.factor.includes("Operating")).score;
-    pm.expect(ctrl.overallScore).to.eql(designScore + opeScore);
-});
-
-pm.test("Evals Metric 2: Polarity Rating Rule Adherence", function () {
-    const ctrl = res.result.controls[0];
-    if (ctrl.overallScore === 6) {
-        pm.expect(ctrl.overallRating).to.eql("Effective");
-    } else if (ctrl.overallScore <= 2) {
-        pm.expect(ctrl.overallRating).to.eql("Ineffective");
-    } else {
-        pm.expect(ctrl.overallRating).to.eql("Partially Effective");
-    }
-});
-
-pm.test("Evals Metric 3: Identifier Citation Guard (No Raw Hex Leaks)", function () {
-    const justification = JSON.stringify(res.result.details);
-    const hexRegex = /\b[0-9a-f]{32}\b/i;
-    pm.expect(hexRegex.test(justification)).to.be.false;
-});
-```
