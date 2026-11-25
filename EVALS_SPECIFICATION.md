@@ -85,6 +85,11 @@ sequenceDiagram
 | **2. Self-Critique Review** | **Gemini 2.5 Flash** | **DeepInfra** (`zai-org/GLM-4.7`) | Adversarial pass challenging initial draft ratings against strict rubric boundary conditions. |
 | **3. Verification Layer** | **Groq** (`llama-3.3-70b-versatile`) | **DeepInfra** (`GLM-4.7`) | Independent secondary model family checking for confirmation bias. Holds weakest-link hard-veto authority. |
 
+> [!NOTE]
+> **Groq Operational Architecture & Active Verification Role**:
+> - **Primary Verifier (`SKILL-11`)**: Groq is actively wired into the pipeline via `GroqLLMClient` (`GROQ_API_KEY` configured) targeting Meta's `llama-3.3-70b` on Groq's high-throughput LPU hardware. It executes with sub-500ms latency. In keeping with the architectural rule *"The producer never grades its own work"*, Groq operates out-of-family from the primary producer (Gemini) to cross-examine drafted justifications against raw evidence.
+> - **Zero-Downtime Resilience Fallback**: If Google Gemini encounters rate limits (HTTP 429), timeouts, or service interruptions, the system transparently routes structured output generation through Groq / DeepInfra to guarantee zero downtime.
+
 ---
 
 ## 3. Core Skills Reference (Reasoning Rules)
@@ -193,6 +198,31 @@ Evaluates a library of candidate controls against an enterprise risk. It identif
   ]
 }
 ```
+
+#### Detailed Span-by-Span Execution & Model Breakdown
+
+1. **`span_rcm_ingest` (`adapter.ingest_payload` — In-Memory Adapter, 4ms)**:
+   - Ingests and validates the raw JSON payload.
+   - Registers unique object identifiers (`RSK-101`, `CTL-001`, `CTL-002`, `CTL-003`) and segregates previously mapped baseline controls (`CTL-002`) from unmapped candidate controls (`CTL-001`, `CTL-003`).
+
+2. **`span_rcm_llm_eval` (`llm.semantic_mapping` — Google Gemini 2.5 Flash, 1420ms)**:
+   - **Primary Producer Semantic Evaluation Pass**: Gemini investigates each candidate control against the target risk (*Cross-Border Wire Fraud Exposure*):
+     - **`CTL-001` (Dual Authorization)** $\rightarrow$ **`MATCH`**: Identifies that requiring independent secondary authorization for transfers exceeding \$50,000 directly provides preventive mitigation against unauthorized SWIFT execution by enforcing segregation of duties.
+     - **`CTL-002` (Daily SWIFT Ledger Reconciliation)** $\rightarrow$ **`MATCH`**: Preserved from the baseline run; provides detective verification between core banking wire messages and SWIFT settlement confirmations.
+     - **`CTL-003` (Clean Desk / Screen Lock)** $\rightarrow$ **`REJECT`**: Correctly determines that locking a workstation after 5 minutes is a generic workstation hygiene rule that does **not** stop fraudulent wire manipulation, internal collusion, or limit bypass.
+
+3. **`span_rcm_gaps` (`llm.gap_synthesis` — Google Gemini 2.5 Flash, 890ms)**:
+   - **Residual Coverage & Gap Identification Pass (`SKILL-07`)**: Rather than assuming total mitigation because 2 controls matched, the model critically analyzes remaining exposures:
+     - *Sub-Threshold Exposure*: Transfers under \$50,000 lack secondary review, exposing the institution to transaction structuring/smurfing attacks.
+     - *Velocity & Timing Blindspots*: Lack of automated real-time heuristic anomaly detection for high-frequency or off-hours wire creation batches.
+     - Synthesizes concrete recommendations for transaction monitoring tools to present to executive auditors.
+
+4. **`span_rcm_verify` (`verification.dual_model_check` — Groq / Llama-3.3-70B, 410ms)**:
+   - **Independent Verification Gate (`SKILL-11`)**:
+     - **Active Model**: Meta Llama-3.3-70B running on Groq's low-latency LPU hardware.
+     - **Why Groq?**: Eliminates confirmation bias and shared blind spots. The producer (Gemini) never grades its own work. Groq serves as an external auditor.
+     - **Verification Checks**: Independently cross-examines the candidate descriptions against Gemini's output to verify: (1) Did Gemini fabricate facts or thresholds not in the text? (2) Is rejecting `CTL-003` and matching `CTL-001` logically consistent?
+     - **Verdict**: `"verdict": "CONCUR"`, `"hardVeto": false`. Groq concurs with the findings, allowing the payload to be stamped with `"verified": true`. If a contradiction had occurred, Groq would issue `"hardVeto": true` and flag the run for human review.
 
 ### C. Output Response
 ```json
@@ -346,10 +376,63 @@ Evaluates gross risk exposure across structured dimensions (**Impact** and **Lik
         { "name": "get_factor_guidance", "output": { "guidance": "High: Expected multiple times per year..." } },
         { "name": "submit_rating", "args": { "rating": "High", "score": 3 } }
       ]
+    },
+    {
+      "spanId": "span_inh_triangulate",
+      "name": "engine.triangulation",
+      "durationMs": 2,
+      "attributes": {
+        "factorsAssessed": 3,
+        "ratings": ["High", "High", "High"],
+        "convergenceRuleMatched": true,
+        "highWaterMarkRuleTriggered": false,
+        "inherentRiskRating": "High"
+      }
+    },
+    {
+      "spanId": "span_inh_verify",
+      "name": "verification.dual_model_check",
+      "model": "groq/llama-3.3-70b-versatile",
+      "durationMs": 390,
+      "attributes": { "verdict": "CONCUR", "hardVeto": false }
     }
   ]
 }
 ```
+
+#### Detailed Span-by-Span Execution & Model Breakdown
+
+1. **`span_inh_normalize` (`adapter.normalize_factors` — In-Memory Adapter, 3ms)**:
+   - Partitions the assessment payload into structured Impact and Likelihood factor queues.
+   - Normalizes flexible key formats (e.g. converting natural language loss expressions like `"3million"` to numerical values and binding `historicalLossAmount`).
+
+2. **`span_inh_loop_fin` (`llm.tool_loop.FAC-FIN` — Google Gemini 2.5 Flash, 1180ms)**:
+   - **Financial Impact Investigation Tool Loop**:
+     - *Tool 1 (`get_factor_guidance`)*: Dynamically pulls rubric guidance bands (`Critical: >$5M; High: $1M–$5M; Moderate: $250k–$1M; Low: <$250k`).
+     - *Tool 2 (`get_financial_evidence`)*: Retrieves 2 historical risk loss events totaling \$1,250,000.
+     - *Tool 3 (`submit_rating`)*: Evaluates that \$1,250,000 unambiguously falls into the \$1M–\$5M bracket and commits rating **`High`** (score: 3) with an audit justification citing exact loss figures.
+
+3. **`span_inh_loop_reg` (`llm.tool_loop.FAC-REG` — Google Gemini 2.5 Flash, 1210ms)**:
+   - **Regulatory Exposure Investigation Tool Loop**:
+     - *Tool 1 (`get_factor_guidance`)*: Retrieves regulatory criteria (`Critical: Formal fine >$1M; High: Formal supervisory finding / MRIA`).
+     - *Tool 2 (`get_entity_issues`)*: Discovers 2 open supervisory findings and 1 active regulatory enforcement inquiry.
+     - *Tool 3 (`submit_rating`)*: Matches the supervisory finding threshold and commits rating **`High`** (score: 3).
+
+4. **`span_inh_loop_freq` (`llm.tool_loop.FAC-FREQ` — Google Gemini 2.5 Flash, 950ms)**:
+   - **Occurrence Frequency Investigation Tool Loop**:
+     - *Tool 1 (`get_factor_guidance`)*: Retrieves likelihood scale (`High: Expected multiple times per year`).
+     - *Tool 2 (`submit_rating`)*: Evaluates that 4 recorded operational incidents over the past assessment cycle exceeds the multi-event threshold, committing rating **`High`** (score: 3).
+
+5. **`span_inh_triangulate` (`engine.triangulation` — Triangulation Engine, 2ms)**:
+   - **Multi-Factor Triangulation Pass (`SKILL-02`)**:
+     - *Convergence Rule*: Evaluates agreement across all 3 factors. With 3 out of 3 factors rated `High`, convergence is established deterministically.
+     - *High-Water Mark Rule*: Verifies that no single outlier reached `Critical`. Baseline Inherent Risk is finalized as **`High`**.
+
+6. **`span_inh_verify` (`verification.dual_model_check` — Groq / Llama-3.3-70B, 390ms)**:
+   - **Independent Verification Gate (`SKILL-11`)**:
+     - **Active Model**: Meta Llama-3.3-70B on Groq LPUs.
+     - **Verification Checks**: Independently re-pulls raw loss events and exam findings. Cross-validates that the \$1,250,000 loss was not hallucinated and mathematically satisfies the \$1M–\$5M rubric tier.
+     - **Verdict**: `"verdict": "CONCUR"`, `"hardVeto": false`. Confirms the inherent rating is factually grounded.
 
 ### C. Output Response
 ```json
@@ -519,10 +602,45 @@ Evaluates mitigating controls across two distinct factors: **Control Design** (`
         "minPossibleScore": 2,
         "overallRating": "Ineffective"
       }
+    },
+    {
+      "spanId": "span_ctl_verify",
+      "name": "verification.dual_model_check",
+      "model": "groq/llama-3.3-70b-versatile",
+      "durationMs": 430,
+      "attributes": { "verdict": "CONCUR", "hardVeto": false }
     }
   ]
 }
 ```
+
+#### Detailed Span-by-Span Execution & Model Breakdown
+
+1. **`span_ctl_partition` (`adapter.partition_evidence` — In-Memory Adapter, 5ms)**:
+   - Ingests the control definition (`CTL-001`) and partitions evidence between **Control Design** (`CT-DES-01`) and **Operating Effectiveness** (`CT-OPE-01` + `ISS-102`).
+
+2. **`span_ctl_loop_design` (`llm.investigation.FAC-CTL-DESIGN` — Google Gemini 2.5 Flash, 1320ms)**:
+   - **Design Adequacy Investigation**:
+     - *Tool 1 (`get_control_details`)*: Retrieves control description and policy scope.
+     - *Tool 2 (`get_test_evidence`)*: Reads Design Adequacy Evaluation `CT-DES-01`, observing a `Failed` status and `InEffective` assessment due to structural policy blind spots.
+     - *Tool 3 (`submit_assessment`)*: Commits factor rating **`Ineffective`** (score: 1), generating an audit rationale grounded in the failed test record.
+
+3. **`span_ctl_loop_operating` (`llm.investigation.FAC-CTL-OPERATING` — Google Gemini 2.5 Flash, 1410ms)**:
+   - **Operating Effectiveness Investigation**:
+     - *Tool 1 (`get_test_evidence`)*: Reads Operating Execution Sample Test `CT-OPE-01`, noting a test execution failure.
+     - *Tool 2 (`get_associated_issues`)*: Cross-references open GRC issue `ISS-102` (High priority) confirming 2 market communications were disseminated without mandatory compliance signoff.
+     - *Tool 3 (`submit_assessment`)*: Applies **`SKILL-01`** (empirical operating failure and open issues overrule theoretical paper design), committing rating **`Ineffective`** (score: 1).
+
+4. **`span_ctl_engine_sum` (`engine.score_summation` — Scoring Engine, 2ms)**:
+   - **Deterministic Summation & Rating Engine**:
+     - Computes: $\text{Overall Score} = \text{Score}_{\text{Design}} (1) + \text{Score}_{\text{Operating}} (1) = 2$ (out of 6).
+     - Resolves overall rating: Adheres to polarity rating logic where all factors evaluated as `Ineffective` yield an overall control rating of **`Ineffective`**.
+
+5. **`span_ctl_verify` (`verification.dual_model_check` — Groq / Llama-3.3-70B, 430ms)**:
+   - **Independent Verification Gate (`SKILL-11`)**:
+     - **Active Model**: Meta Llama-3.3-70B running on Groq LPUs.
+     - **Verification Checks**: Independently re-pulls test execution history and open issue records. Verifies arithmetic ($1 + 1 = 2$), confirms that `CT-DES-01` and `ISS-102` are cited with friendly numbers rather than raw database hex IDs, and checks that no contradictory ratings were committed.
+     - **Verdict**: `"verdict": "CONCUR"`, `"hardVeto": false`. Approves the output with `"verified": true`.
 
 ### C. Output Response
 ```json
