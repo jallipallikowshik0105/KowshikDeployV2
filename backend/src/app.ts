@@ -323,6 +323,8 @@ interface AgentJob {
   readOnly?: boolean;
   startTime: number;
   completedTime?: number;
+  traceId?: string;
+  trace?: any;
   result?: any;
   error?: string;
   logs: string[];
@@ -347,6 +349,9 @@ app.get('/api/agent-jobs/:jobId', (req, res) => {
     instanceId: job.instanceId,
     startTime: job.startTime,
     completedTime: job.completedTime,
+    traceId: job.traceId || null,
+    trace: job.trace || null,
+    spans: job.trace?.spans || [],
     result: job.result,
     error: job.error,
     logs: job.logs
@@ -498,11 +503,17 @@ app.post('/api/run-agent', async (req, res) => {
       originalLog(...args);
     };
 
+    let activeTrace: any = null;
     try {
       const result = await withTrace(
         'run-agent',
         { platform, agent, targetId, instanceId, jobId, readOnly: isReadOnly },
         async () => {
+          activeTrace = currentTrace();
+          if (activeTrace) {
+            jobRecord.traceId = activeTrace.traceId;
+            jobRecord.trace = activeTrace;
+          }
           return await obsService.withTrace(
             instanceId,
             'run-agent',
@@ -583,6 +594,13 @@ app.post('/api/run-agent', async (req, res) => {
         return res.json({
           ...result,
           jobId,
+          traceId: jobRecord.traceId || null,
+          spans: (jobRecord.trace?.spans || []).map((s: any) => ({
+            name: s.name,
+            durationMs: s.durationMs,
+            status: s.status,
+            meta: s.meta
+          })),
           instanceId
         });
       }
@@ -597,6 +615,13 @@ app.post('/api/run-agent', async (req, res) => {
         platform,
         instanceId,
         jobId,
+        traceId: jobRecord.traceId || null,
+        spans: (jobRecord.trace?.spans || []).map((s: any) => ({
+          name: s.name,
+          durationMs: s.durationMs,
+          status: s.status,
+          meta: s.meta
+        })),
         adapterDiagnostics,
         result,
         logs: jobRecord.logs
