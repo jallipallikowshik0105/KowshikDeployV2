@@ -24,6 +24,29 @@ export function normalizeJsonSchema(schema: any): any {
       out[k] = normalizeJsonSchema(v);
     }
   }
+  if (out.type === 'object') {
+    if (out.additionalProperties === undefined) {
+      out.additionalProperties = false;
+    }
+    if (!out.properties) {
+      out.properties = {};
+    }
+  }
+  return out;
+}
+
+export function cleanGeminiSchema(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(cleanGeminiSchema);
+  const out: any = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'additionalProperties') continue; // Gemini rejects additionalProperties
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toUpperCase();
+    } else {
+      out[k] = cleanGeminiSchema(v);
+    }
+  }
   return out;
 }
 
@@ -98,7 +121,7 @@ export class GeminiLLMClient extends BaseLLMClient {
         generation_config: {
           temperature: 0.1,
           response_mime_type: 'application/json',
-          response_schema: schema,
+          response_schema: cleanGeminiSchema(schema),
           ...(isThinkingModel ? { thinking_config: { thinking_budget: 0 } } : {})
         }
       };
@@ -127,14 +150,23 @@ export class GeminiLLMClient extends BaseLLMClient {
       return parsed;
     } catch (error: any) {
       console.error('[GeminiLLMClient] HTTP Error calling Gemini API:', error?.response?.data || error.message);
+      if (process.env.GROQ_API_KEY) {
+        try {
+          console.log('[GeminiLLMClient] Seamlessly falling back to Groq for structured output...');
+          const groq = new GroqLLMClient();
+          return await groq.generateStructuredOutput<T>(prompt, systemInstruction, schema);
+        } catch (groqErr: any) {
+          console.warn('[GeminiLLMClient] Groq fallback error, attempting DeepInfra:', groqErr.message);
+        }
+      }
       if (process.env.DEEPINFRA_API_KEY) {
-        console.log('[GeminiLLMClient] Seamlessly falling back to DeepInfra for structured output...');
-        const deepInfra = new DeepInfraLLMClient();
-        return await deepInfra.generateStructuredOutput<T>(prompt, systemInstruction, schema);
-      } else if (process.env.GROQ_API_KEY) {
-        console.log('[GeminiLLMClient] Seamlessly falling back to Groq for structured output...');
-        const groq = new GroqLLMClient();
-        return await groq.generateStructuredOutput<T>(prompt, systemInstruction, schema);
+        try {
+          console.log('[GeminiLLMClient] Seamlessly falling back to DeepInfra for structured output...');
+          const deepInfra = new DeepInfraLLMClient();
+          return await deepInfra.generateStructuredOutput<T>(prompt, systemInstruction, schema);
+        } catch (deepErr: any) {
+          console.warn('[GeminiLLMClient] DeepInfra fallback error:', deepErr.message);
+        }
       }
       console.log('[GeminiLLMClient] Falling back to simulation logic due to API error.');
       recordSpan('llm.generate', t0, 'fallback', {
@@ -172,7 +204,7 @@ export class GeminiLLMClient extends BaseLLMClient {
     const url = `${this.endpoint}?key=${this.apiKey}`;
     const contents: any[] = [{ role: 'user', parts: [{ text: initialPrompt }] }];
     const toolCallLog: Array<{ name: string; args: any }> = [];
-    const functionDeclarations = tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    const functionDeclarations = tools.map(t => ({ name: t.name, description: t.description, parameters: cleanGeminiSchema(t.parameters) }));
 
     const isThinkingModel = this.model.includes('3') || this.model.includes('2.5') || this.model.includes('thinking') || this.model.includes('preview');
     const toolMaxTokens = parseInt(process.env.GEMINI_TOOL_MAX_TOKENS || '8192', 10);
@@ -484,7 +516,7 @@ export class GroqLLMClient extends BaseLLMClient {
           temperature: 0.1,
           response_format: {
             type: 'json_schema',
-            json_schema: { name: 'structured_response', schema, strict: true }
+            json_schema: { name: 'structured_response', schema: normalizeJsonSchema(schema), strict: true }
           }
         }, {
           headers: { 'Authorization': `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },

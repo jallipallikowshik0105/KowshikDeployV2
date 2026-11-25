@@ -269,6 +269,9 @@ export class ControlEffectivenessAgent {
 
       for (const src of (task.reviewed_sources || [])) {
         formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
+        if (src.reviewer_note) {
+          formattedSources += `Reviewer Note: ${src.reviewer_note}\n`;
+        }
         if (src.instruction_text) {
           formattedSources += `Instruction: ${src.instruction_text}\n`;
         }
@@ -285,15 +288,21 @@ export class ControlEffectivenessAgent {
         }
       }
 
+      const taskReviewerNotes = [
+        ...(Array.isArray(task.reviewer_notes) ? task.reviewer_notes : (task.reviewer_note ? [task.reviewer_note] : [])),
+        ...(task.reviewed_sources || []).map((s: any) => s.reviewer_note).filter(Boolean)
+      ];
+
       const systemInstruction = [
         'You are an authoritative GRC Control Effectiveness Assessment Agent operating strictly in REVIEWED INPUT ONLY mode.',
         'CRITICAL INVARIANTS:',
         '1. You must ONLY base your assessment on the supplied guidance rubric, instructions, and reviewed evidence records.',
-        '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
-        '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
-        '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
-        '5. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
-        '6. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+        '2. HUMAN REVIEWER PRECEDENCE: Human reviewer directives and notes take ABSOLUTE PRECEDENCE over raw system records. If a reviewer note states that a record has a specific status, priority, or effectiveness (e.g. "incident is open and low priority" or "control tested ineffective"), you MUST accept the human reviewer directive as authoritative. Explicitly reflect this override in your evaluation and cite the human reviewer note in your justification.',
+        '3. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
+        '4. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
+        '5. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
+        '6. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
+        '7. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band, citing any reviewer overrides where applicable.'
       ].join('\n');
 
       const isDesign = (task.factor_name || task.factor_id || '').toLowerCase().includes('design');
@@ -326,6 +335,12 @@ export class ControlEffectivenessAgent {
         `REVIEWED SOURCES & EVIDENCE:`,
         formattedSources || '(No reviewed evidence records provided)',
         ``,
+        ...(taskReviewerNotes.length > 0 ? [
+          `HUMAN REVIEWER DIRECTIVES & NOTES (ABSOLUTE PRECEDENCE):`,
+          ...taskReviewerNotes.map(n => `- ${n}`),
+          `NOTE: When evaluating evidence records, human reviewer directives supersede raw system values (e.g. status, priority, or effectiveness). Cite this human override in your justification narrative.`,
+          ``
+        ] : []),
         `TASK:`,
         isDesign
           ? `Determine the design effectiveness rating band for this control strictly based on the reviewed sources, control description, and guidance rubric. In your justification, cite evidence by Name (or Number if no Name exists; only ID if neither exists).`
@@ -349,7 +364,8 @@ export class ControlEffectivenessAgent {
             description: 'Keys of sources utilized'
           }
         },
-        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used']
+        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used'],
+        additionalProperties: false
       };
 
       let evaluation: any;
@@ -1322,7 +1338,11 @@ export class ControlEffectivenessAgent {
               name: t.name,
               number: t.number,
               status: t.state || 'Unknown',
+              raw_status: t.raw_state || t.state || 'Unknown',
               effectiveness: t.effectiveness || 'none',
+              raw_effectiveness: t.raw_effectiveness || t.effectiveness || 'none',
+              reviewer_note: t.reviewer_note || null,
+              has_reviewer_override: t.has_reviewer_override || false,
               health: t.status || 'n/a',
               latestResult: t.latestResult || null,
               resultDate: t.resultDate || null,
@@ -1332,7 +1352,19 @@ export class ControlEffectivenessAgent {
         }
         case 'get_associated_issues': {
           const issues: any[] = item.evidence.openIssues || [];
-          return { openIssues: issues.map((oi: any) => ({ number: oi.number, desc: oi.desc })), count: issues.length };
+          return {
+            openIssues: issues.map((oi: any) => ({
+              number: oi.number,
+              desc: oi.desc,
+              state: oi.state,
+              raw_state: oi.raw_state || oi.state,
+              priority: oi.priority,
+              raw_priority: oi.raw_priority || oi.priority,
+              reviewer_note: oi.reviewer_note || null,
+              has_reviewer_override: oi.has_reviewer_override || false
+            })),
+            count: issues.length
+          };
         }
         case 'get_prior_assessment': {
           if (!priorInstanceSysId) return { hasPrior: false };
@@ -1362,9 +1394,19 @@ export class ControlEffectivenessAgent {
       factorGuidance: item.factorDetails?.guidance
     });
 
+    const reviewerNotes: string[] = [
+      ...((item.evidence as any)?.reviewer_notes || []),
+      ...((item.factorDetails as any)?.reviewer_notes || []),
+      ...((item.factorDetails as any)?.reviewer_note ? [(item.factorDetails as any).reviewer_note] : [])
+    ];
+    let finalInitialPrompt = initialPrompt;
+    if (reviewerNotes.length > 0) {
+      finalInitialPrompt += `\n\nHUMAN REVIEWER DIRECTIVES & NOTES (ABSOLUTE PRECEDENCE):\n${reviewerNotes.map(n => `- ${n}`).join('\n')}\nCRITICAL PRECEDENCE: Human reviewer directives take ABSOLUTE PRECEDENCE over raw system records (e.g. status, priority, or effectiveness). Obey human reviewer overrides and cite them in your justification narrative.`;
+    }
+
     tracer.log('REQUEST', {
       control: item.controlName,
-      prompt_preview: initialPrompt
+      prompt_preview: finalInitialPrompt
     });
 
     const systemInstruction = promptLoader.getAgentSystemPrompt(
@@ -1374,7 +1416,7 @@ export class ControlEffectivenessAgent {
 
     const loop = await this.llm.runToolLoop<{ rating: string; justification: string }>(
       systemInstruction,
-      initialPrompt,
+      finalInitialPrompt,
       tools,
       'submit_assessment',
       executeTool,
@@ -1494,6 +1536,9 @@ export class InherentAssessmentAgent {
 
       for (const src of (task.reviewed_sources || [])) {
         formattedSources += `\n[Source Key: ${src.source_key} | Name: ${src.source_name} | Type: ${src.binding_type}]\n`;
+        if (src.reviewer_note) {
+          formattedSources += `Reviewer Note: ${src.reviewer_note}\n`;
+        }
         if (src.instruction_text) {
           formattedSources += `Instruction: ${src.instruction_text}\n`;
         }
@@ -1510,15 +1555,21 @@ export class InherentAssessmentAgent {
         }
       }
 
+      const taskReviewerNotes = [
+        ...(Array.isArray(task.reviewer_notes) ? task.reviewer_notes : (task.reviewer_note ? [task.reviewer_note] : [])),
+        ...(task.reviewed_sources || []).map((s: any) => s.reviewer_note).filter(Boolean)
+      ];
+
       const systemInstruction = [
         'You are an authoritative GRC Inherent Assessment Agent operating strictly in REVIEWED INPUT ONLY mode.',
         'CRITICAL INVARIANTS:',
         '1. You must ONLY base your assessment on the supplied guidance rubric, instructions, and reviewed evidence records.',
-        '2. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
-        '3. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
-        '4. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
-        '5. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
-        '6. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band.'
+        '2. HUMAN REVIEWER PRECEDENCE: Human reviewer directives and notes take ABSOLUTE PRECEDENCE over raw system records. If a reviewer note states that a record has a specific status, priority, or severity (e.g. "incident is open and low priority" or "external event is low impact"), you MUST accept the human reviewer directive as authoritative. Explicitly reflect this override in your evaluation and cite the human reviewer note in your justification.',
+        '3. You MUST NOT assume, extrapolate, or introduce external facts, news, regulations, or prior year assessments.',
+        '4. You MUST select exactly ONE rating from the ALLOWED GUIDANCE BANDS.',
+        '5. You may ONLY cite evidence records whose IDs are in ALLOWED EVIDENCE IDs.',
+        '6. IDENTIFIER CITATION RULE: In your justification, cite evidence records by their Name. If a record has no Name, cite it by its Number. Only use the Record ID if neither Name nor Number exists. Never write raw 32-character hex sys_ids in the justification when a Name or Number is available.',
+        '7. Provide a rigorous, evidence-based justification explaining why the reviewed evidence meets the criteria for the chosen rating band, citing any reviewer overrides where applicable.'
       ].join('\n');
 
       const prompt = [
@@ -1545,6 +1596,12 @@ export class InherentAssessmentAgent {
         `REVIEWED SOURCES & EVIDENCE:`,
         formattedSources || '(No reviewed evidence records provided)',
         ``,
+        ...(taskReviewerNotes.length > 0 ? [
+          `HUMAN REVIEWER DIRECTIVES & NOTES (ABSOLUTE PRECEDENCE):`,
+          ...taskReviewerNotes.map(n => `- ${n}`),
+          `NOTE: When evaluating evidence records, human reviewer directives supersede raw system values (e.g. status, priority, or severity). Cite this human override in your justification narrative.`,
+          ``
+        ] : []),
         `TASK:`,
         `Determine the rating band for this inherent factor strictly based on the reviewed sources. In your justification, cite evidence by Name (or Number if no Name exists; only ID if neither exists).`
       ].join('\n');
@@ -1566,7 +1623,8 @@ export class InherentAssessmentAgent {
             description: 'Keys of sources utilized'
           }
         },
-        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used']
+        required: ['rating', 'score', 'justification', 'cited_evidence_ids', 'sources_used'],
+        additionalProperties: false
       };
 
       let evaluation: any;
@@ -2198,7 +2256,8 @@ export class InherentAssessmentAgent {
             name: factor.factorName,
             description: factor.factorDesc || 'N/A',
             guidance: factor.guidance || '(no rubric provided — use professional judgment based on the factor name)',
-            ...(factor.evidence ? { attached_evidence: factor.evidence } : {})
+            ...(factor.evidence ? { attached_evidence: factor.evidence } : {}),
+            ...((factor as any).reviewer_notes ? { reviewer_notes: (factor as any).reviewer_notes } : {})
           };
         case 'get_entity_issues': {
           if (entityIssues.length === 0) return { issues: [], note: `No unresolved issues found on this risk's ${entityLabel.toLowerCase()}.` };
@@ -2208,7 +2267,11 @@ export class InherentAssessmentAgent {
               number: i.number || null,
               desc: i.desc,
               state: i.state,
+              raw_state: (i as any).raw_state || i.state,
               priority: i.priority || 'Not set',
+              raw_priority: (i as any).raw_priority || i.priority || 'Not set',
+              reviewer_note: (i as any).reviewer_note || null,
+              has_reviewer_override: (i as any).has_reviewer_override || false,
               is_directly_linked_to_this_risk: (i as any).isDirectLink === true
             })),
             total_entity_issues_count: entityIssues.length,
@@ -2255,6 +2318,11 @@ export class InherentAssessmentAgent {
 
     if (factor.evidence) {
       initialPrompt += `\n\nATTACHED FACTOR EVIDENCE:\n${JSON.stringify(factor.evidence, null, 2)}\nEvaluate this attached evidence against the guidance criteria retrieved via get_factor_guidance when determining the rating.`;
+    }
+
+    const factorReviewerNotes = (factor as any).reviewer_notes || ((factor as any).reviewer_note ? [(factor as any).reviewer_note] : []);
+    if (factorReviewerNotes.length > 0) {
+      initialPrompt += `\n\nHUMAN REVIEWER DIRECTIVES & NOTES (ABSOLUTE PRECEDENCE):\n${factorReviewerNotes.map((n: string) => `- ${n}`).join('\n')}\nCRITICAL PRECEDENCE: Human reviewer directives take ABSOLUTE PRECEDENCE over raw system records (e.g. status, priority, or severity). Obey human reviewer overrides and cite them in your justification narrative.`;
     }
 
     tracer.log('REQUEST', {
@@ -2627,7 +2695,19 @@ export class InherentAssessmentAgent {
           operationalIncidents: incidents.filter((i: any) => i.incident_type === 'Operational Incident').length,
           serviceFailures: incidents.filter((i: any) => i.incident_type === 'Service Failure').length
         },
-        incidents: incidents.map((i: any) => ({ name: i.name, type: i.incident_type, affected: i.affected_records, impact: i.impact, state: i.state, isDirectLink: true })),
+        incidents: incidents.map((i: any) => ({
+          name: i.name,
+          type: i.incident_type,
+          affected: i.affected_records,
+          impact: i.impact,
+          state: i.state,
+          raw_state: i.raw_state || i.state,
+          priority: i.priority || 'Not set',
+          raw_priority: i.raw_priority || i.priority || 'Not set',
+          reviewer_note: i.reviewer_note || null,
+          has_reviewer_override: i.has_reviewer_override || false,
+          isDirectLink: true
+        })),
         summary: incidents.length > 0 ? `Found ${incidents.length} ${incidentLabel.toLowerCase()} (directly linked) affecting ${affectedCustomers} customers (${activeIncidents} active)` : `No ${incidentLabel.toLowerCase()} found directly linked to this risk`
       };
     } catch (e) {
@@ -2641,10 +2721,11 @@ export class InherentAssessmentAgent {
       // Query directly linked external events
       const events = await (this.adapter as any).getExternalEvents?.(riskSysId) || [];
 
-      // Query free public APIs for reputational context
-      const newsResults = await this.queryGoogleNews(riskName, riskDescription);
-      const redditResults = await this.queryReddit(riskName, riskDescription);
-      const bingResults = await this.queryBingNews(riskName, riskDescription);
+      // If hermetic reviewed_input_only, skip public internet calls to avoid external network dependencies
+      const isReviewedOnly = (this.adapter as any).isReviewedInputOnly === true;
+      const newsResults = isReviewedOnly ? [] : await this.queryGoogleNews(riskName, riskDescription);
+      const redditResults = isReviewedOnly ? [] : await this.queryReddit(riskName, riskDescription);
+      const bingResults = isReviewedOnly ? [] : await this.queryBingNews(riskName, riskDescription);
 
       const negativeEvents = events.filter((e: any) => e.sentiment === 'Negative').length;
       const totalMentions = events.reduce((sum: number, e: any) => sum + (e.media_mention_count || 0), 0);

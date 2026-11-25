@@ -104,6 +104,7 @@ export interface ReviewedSource {
   table_name?: string | null;
   file_name?: string | null;
   field_mapping?: Record<string, string>;
+  reviewer_note?: string | null;
   evidence_records?: Array<Record<string, any>>;
 }
 
@@ -115,6 +116,8 @@ export interface InherentTask {
   scale?: string;
   guidance_bands?: string[];
   guidance?: GuidanceBandItem[];
+  reviewer_note?: string | null;
+  reviewer_notes?: string[];
   reviewed_sources?: ReviewedSource[];
   allowed_evidence_ids?: string[];
   factors?: InherentTask[];
@@ -133,6 +136,8 @@ export interface ControlTask {
   scale?: string;
   guidance_bands?: string[];
   guidance?: GuidanceBandItem[];
+  reviewer_note?: string | null;
+  reviewer_notes?: string[];
   reviewed_sources?: ReviewedSource[];
   allowed_evidence_ids?: string[];
   factors?: ControlTask[];
@@ -149,6 +154,8 @@ export interface ReviewedInputPayload {
   snapshot_id?: string;
   snapshot_sha256?: string;
   methodology_id?: string;
+  reviewer_note?: string | null;
+  reviewer_notes?: string[];
   risk?: {
     id?: string;
     sysId?: string;
@@ -162,6 +169,120 @@ export interface ReviewedInputPayload {
   inherent_tasks?: InherentTask[];
   control_tasks?: ControlTask[];
   options?: any;
+}
+
+export interface ReviewerOverrideResult {
+  effectiveState?: string;
+  effectivePriority?: string;
+  effectiveEffectiveness?: string;
+  isRelevant?: boolean;
+  notes: string[];
+}
+
+/**
+ * Parses explicit human reviewer annotations and directives from notes.
+ * Handles state overrides (e.g. "treat incident as open", "incident is open and low priority"),
+ * priority overrides ("low priority", "high priority"), effectiveness overrides, and relevance.
+ */
+export function parseReviewerOverrides(notes: Array<string | null | undefined>): ReviewerOverrideResult {
+  const cleanNotes = notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0);
+  const combined = cleanNotes.join(' ');
+  const res: ReviewerOverrideResult = { notes: cleanNotes };
+  if (!combined) return res;
+
+  // 1. State / Status overrides
+  const isOpen = /\b(?:treat\s+(?:.*?\s+)?as\s+open|(?:\w+\s+)?(?:is|remains|still|currently)\s+open|open\s+and\b|status[:\s]+open|state[:\s]+open|mark\s+(?:.*?\s+)?as\s+open|re-?opened)\b/i.test(combined);
+  const isClosed = /\b(?:treat\s+(?:.*?\s+)?as\s+closed|(?:\w+\s+)?(?:is|remains|marked)\s+closed|status[:\s]+closed|state[:\s]+closed|mark\s+(?:.*?\s+)?as\s+closed|closed\s+complete|marked\s+resolved)\b/i.test(combined);
+
+  if (isOpen && (!isClosed || /\b(?:closed\s+prematurely|closed\s+in\s+error|wrongly\s+closed|closed\s+by\s+mistake|was\s+closed|re-?opened)\b/i.test(combined))) {
+    res.effectiveState = 'Open';
+  } else if (isClosed && !isOpen) {
+    res.effectiveState = 'Closed';
+  } else if (isOpen) {
+    res.effectiveState = 'Open';
+  }
+
+  // 2. Priority / Severity overrides
+  if (/\b(?:low\s+priority|priority[:\s]+low|severity[:\s]+low|treat\s+(?:.*?\s+)?as\s+low|and\s+low\s+priority)\b/i.test(combined)) {
+    res.effectivePriority = 'Low';
+  } else if (/\b(?:critical\s+priority|priority[:\s]+critical|severity[:\s]+critical|treat\s+(?:.*?\s+)?as\s+critical)\b/i.test(combined)) {
+    res.effectivePriority = 'Critical';
+  } else if (/\b(?:high\s+priority|priority[:\s]+high|severity[:\s]+high|treat\s+(?:.*?\s+)?as\s+high)\b/i.test(combined)) {
+    res.effectivePriority = 'High';
+  } else if (/\b(?:moderate\s+priority|medium\s+priority|priority[:\s]+(?:moderate|medium)|severity[:\s]+(?:moderate|medium))\b/i.test(combined)) {
+    res.effectivePriority = 'Moderate';
+  }
+
+  // 3. Control Test Effectiveness overrides
+  const isIneffective = /\b(?:treat\s+(?:.*?\s+)?as\s+ineffective|control\s+(?:is\s+)?ineffective|is\s+ineffective|test\s+failed|ineffective\s+control|failed\s+(?:testing|sample))\b/i.test(combined);
+  const isEffective = /\b(?:treat\s+(?:.*?\s+)?as\s+effective|control\s+(?:is\s+)?effective|is\s+effective|test\s+passed|effective\s+control)\b/i.test(combined);
+
+  if (isIneffective) {
+    res.effectiveEffectiveness = 'Ineffective';
+  } else if (isEffective) {
+    res.effectiveEffectiveness = 'Effective';
+  }
+
+  // 4. Relevance / Direct Link overrides
+  if (/\b(?:ignore\s+this|not\s+relevant|exclude\s+this|irrelevant)\b/i.test(combined)) {
+    res.isRelevant = false;
+  } else if (/\b(?:use\s+these|consider\s+this|directly\s+relevant|include\s+this)\b/i.test(combined)) {
+    res.isRelevant = true;
+  }
+
+  return res;
+}
+
+/**
+ * Enriches an evidence record with reviewer notes and applies any human overrides.
+ * Preserves raw_state, raw_priority, raw_effectiveness so audit trail remains 100% transparent.
+ */
+export function applyReviewerRecordOverrides(rec: any, ...contextNotes: Array<string | null | undefined>): any {
+  if (!rec || typeof rec !== 'object') return rec;
+  const allNotes: string[] = [];
+  if (rec.reviewer_note) allNotes.push(String(rec.reviewer_note));
+  if (Array.isArray(rec.reviewer_notes)) allNotes.push(...rec.reviewer_notes);
+  if (rec.notes) allNotes.push(String(rec.notes));
+  if (rec.comment) allNotes.push(String(rec.comment));
+  for (const cn of contextNotes) {
+    if (cn && typeof cn === 'string' && cn.trim()) allNotes.push(cn.trim());
+  }
+
+  const uniqueNotes = Array.from(new Set(allNotes.filter(Boolean)));
+  if (uniqueNotes.length === 0) return rec;
+
+  const overrides = parseReviewerOverrides(uniqueNotes);
+  const enriched = { ...rec };
+  enriched.reviewer_note = uniqueNotes.join('; ');
+  enriched.reviewer_notes = uniqueNotes;
+
+  if (overrides.effectiveState) {
+    enriched.raw_state = rec.state || rec.status || 'Unknown';
+    enriched.state = overrides.effectiveState;
+    enriched.status = overrides.effectiveState;
+    enriched.has_reviewer_override = true;
+  }
+  if (overrides.effectivePriority) {
+    enriched.raw_priority = rec.priority || rec.severity || 'Unknown';
+    enriched.priority = overrides.effectivePriority;
+    enriched.severity = overrides.effectivePriority;
+    enriched.has_reviewer_override = true;
+  }
+  if (overrides.effectiveEffectiveness) {
+    enriched.raw_effectiveness = rec.effectiveness;
+    enriched.effectiveness = overrides.effectiveEffectiveness;
+    if (overrides.effectiveEffectiveness.toLowerCase().includes('ineffect')) {
+      enriched.status = 'Failed';
+    } else {
+      enriched.status = 'Passed';
+    }
+    enriched.has_reviewer_override = true;
+  }
+  if (overrides.isRelevant !== undefined) {
+    enriched.isDirectLink = overrides.isRelevant;
+    enriched.has_reviewer_override = true;
+  }
+  return enriched;
 }
 
 export class ReviewedInputAdapter extends BaseGRCAdapter {
@@ -257,6 +378,18 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           .map(g => `${g.band}: ${g.text}`)
           .join('\n');
 
+        const taskReviewerNotes: string[] = [];
+        if (task.reviewer_note) taskReviewerNotes.push(String(task.reviewer_note));
+        if (Array.isArray(task.reviewer_notes)) taskReviewerNotes.push(...task.reviewer_notes);
+        if (Array.isArray(task.reviewed_sources)) {
+          for (const s of task.reviewed_sources) {
+            if (s.reviewer_note) taskReviewerNotes.push(String(s.reviewer_note));
+          }
+        }
+        if (payload.reviewer_note) taskReviewerNotes.push(String(payload.reviewer_note));
+        if (Array.isArray(payload.reviewer_notes)) taskReviewerNotes.push(...payload.reviewer_notes);
+        const cleanTaskNotes = Array.from(new Set(taskReviewerNotes.map(n => n.trim()).filter(Boolean)));
+
         const factorObj: Factor = {
           sysId: task.item_key || `resp_inh_${factorSysId}`,
           factorSysId,
@@ -266,6 +399,10 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           choiceList,
           choiceMap
         };
+        (factorObj as any).reviewer_notes = cleanTaskNotes;
+        if (cleanTaskNotes.length > 0) {
+          factorObj.guidance += `\n\nREVIEWER DIRECTIVES & NOTES:\n` + cleanTaskNotes.map(n => `• ${n}`).join('\n');
+        }
 
         this.inherentFactors.push(factorObj);
         this.factorChoiceMap.set(factorSysId, factorObj);
@@ -316,6 +453,18 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           .map(g => `${g.band}: ${g.text}`)
           .join('\n');
 
+        const ctrlReviewerNotes: string[] = [];
+        if (task.reviewer_note) ctrlReviewerNotes.push(String(task.reviewer_note));
+        if (Array.isArray(task.reviewer_notes)) ctrlReviewerNotes.push(...task.reviewer_notes);
+        if (Array.isArray(task.reviewed_sources)) {
+          for (const s of task.reviewed_sources) {
+            if (s.reviewer_note) ctrlReviewerNotes.push(String(s.reviewer_note));
+          }
+        }
+        if (payload.reviewer_note) ctrlReviewerNotes.push(String(payload.reviewer_note));
+        if (Array.isArray(payload.reviewer_notes)) ctrlReviewerNotes.push(...payload.reviewer_notes);
+        const cleanCtrlNotes = Array.from(new Set(ctrlReviewerNotes.map(n => n.trim()).filter(Boolean)));
+
         const factorObj: Factor = {
           sysId: factorSysId,
           factorSysId,
@@ -327,6 +476,10 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
           choiceList,
           choiceMap
         };
+        (factorObj as any).reviewer_notes = cleanCtrlNotes;
+        if (cleanCtrlNotes.length > 0) {
+          factorObj.guidance += `\n\nREVIEWER DIRECTIVES & NOTES:\n` + cleanCtrlNotes.map(n => `• ${n}`).join('\n');
+        }
 
         this.factorChoiceMap.set(`${ctlId}___${factorSysId}`, factorObj);
         this.factorChoiceMap.set(factorSysId, factorObj);
@@ -407,31 +560,41 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
     return this.assessmentInstanceRecord;
   }
 
-  async getEntityIssues(_profileSysId: string, _riskSysId?: string): Promise<Array<{ desc: string; state: string; number?: string; priority?: string; isDirectLink?: boolean }>> {
-    // Extract issues ONLY from reviewed_sources
-    const issues: Array<{ desc: string; state: string; number?: string; priority?: string; isDirectLink?: boolean }> = [];
+  async getEntityIssues(_profileSysId: string, _riskSysId?: string): Promise<Array<{ desc: string; state: string; number?: string; priority?: string; isDirectLink?: boolean; reviewer_note?: string; raw_state?: string; raw_priority?: string; has_reviewer_override?: boolean }>> {
+    // Extract issues ONLY from reviewed_sources, applying human reviewer overrides with strict precedence
+    const issues: Array<{ desc: string; state: string; number?: string; priority?: string; isDirectLink?: boolean; reviewer_note?: string; raw_state?: string; raw_priority?: string; has_reviewer_override?: boolean }> = [];
     for (const task of this.inherentTasks) {
       const allowed = new Set(task.allowed_evidence_ids || []);
       for (const src of task.reviewed_sources || []) {
         if (src.binding_type === 'instr' && src.instruction_text) {
+          const overrides = parseReviewerOverrides([src.instruction_text, src.reviewer_note, task.reviewer_note]);
           issues.push({
             desc: src.instruction_text,
-            state: 'Open',
+            state: overrides.effectiveState || 'Open',
+            raw_state: overrides.effectiveState ? 'Derived from instruction' : undefined,
             number: src.source_key,
-            priority: 'High',
-            isDirectLink: true
+            priority: overrides.effectivePriority || 'High',
+            raw_priority: overrides.effectivePriority ? 'Derived from instruction' : undefined,
+            isDirectLink: overrides.isRelevant !== undefined ? overrides.isRelevant : true,
+            reviewer_note: [src.reviewer_note, src.instruction_text].filter(Boolean).join('; '),
+            has_reviewer_override: !!(overrides.effectiveState || overrides.effectivePriority)
           });
         }
         if (src.evidence_records) {
-          for (const rec of src.evidence_records) {
-            const recId = rec.record_id || rec.sys_id || rec.id;
+          for (const rawRec of src.evidence_records) {
+            const recId = rawRec.record_id || rawRec.sys_id || rawRec.id;
             if (recId && allowed.has(recId)) {
+              const rec = applyReviewerRecordOverrides(rawRec, src.reviewer_note, task.reviewer_note);
               issues.push({
-                desc: rec.description || rec.rationale || JSON.stringify(rec),
-                state: rec.status || rec.state || 'Open',
-                number: recId,
-                priority: rec.severity || 'Medium',
-                isDirectLink: true
+                desc: rec.description || rec.short_description || rec.rationale || rec.name || JSON.stringify(rec),
+                state: rec.state || rec.status || 'Open',
+                raw_state: rec.raw_state,
+                number: rec.number || recId,
+                priority: rec.priority || rec.severity || 'Medium',
+                raw_priority: rec.raw_priority,
+                reviewer_note: rec.reviewer_note,
+                has_reviewer_override: rec.has_reviewer_override,
+                isDirectLink: rec.isDirectLink !== undefined ? rec.isDirectLink : true
               });
             }
           }
@@ -469,18 +632,24 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
     if (task && Array.isArray(task.reviewed_sources)) {
       for (const src of task.reviewed_sources) {
         if (src.binding_type === 'instr' && src.instruction_text) {
+          const overrides = parseReviewerOverrides([src.instruction_text, src.reviewer_note, task.reviewer_note]);
           openIssues.push({
             sysId: src.source_key,
             number: src.source_name,
             desc: src.instruction_text,
-            state: 'Open',
-            priority: 'Medium'
+            state: overrides.effectiveState || 'Open',
+            raw_state: overrides.effectiveState ? 'Derived from instruction' : undefined,
+            priority: overrides.effectivePriority || 'Medium',
+            raw_priority: overrides.effectivePriority ? 'Derived from instruction' : undefined,
+            reviewer_note: [src.reviewer_note, src.instruction_text].filter(Boolean).join('; '),
+            has_reviewer_override: !!(overrides.effectiveState || overrides.effectivePriority)
           });
         }
         if (Array.isArray(src.evidence_records)) {
-          for (const rec of src.evidence_records) {
-            const recId = rec.record_id || rec.sys_id || rec.id;
+          for (const rawRec of src.evidence_records) {
+            const recId = rawRec.record_id || rawRec.sys_id || rawRec.id;
             if (recId && allowed.has(recId)) {
+              const rec = applyReviewerRecordOverrides(rawRec, src.reviewer_note, task.reviewer_note);
               const displayName = getEvidenceDisplayName(rec, recId);
               const displayNumber = rec.number || rec.num || rec.test_number || rec.issue_number || rec.exam_number || recId;
               if (src.binding_type === 'table' && (src.table_name?.includes('test') || rec.test_name || rec.sample_size !== undefined)) {
@@ -489,10 +658,16 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
                   number: displayNumber,
                   name: displayName,
                   state: rec.state || 'Closed Complete',
+                  raw_state: rec.raw_state,
                   effectiveness: rec.effectiveness || (rec.status === 'Passed' ? 'Effective' : 'Ineffective'),
+                  raw_effectiveness: rec.raw_effectiveness,
                   status: rec.status || 'Passed',
-                  latestResult: rec.status || 'Satisfactory',
+                  latestResult: rec.latestResult || rec.status || 'Satisfactory',
                   resultDate: rec.test_date || rec.event_date || new Date().toISOString().substring(0, 10),
+                  sampleSize: rec.sample_size,
+                  exceptions: rec.exceptions,
+                  reviewer_note: rec.reviewer_note,
+                  has_reviewer_override: rec.has_reviewer_override,
                   openIssues: []
                 });
               } else {
@@ -500,8 +675,12 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
                   sysId: recId,
                   number: displayNumber,
                   desc: rec.short_description || rec.description || rec.rationale || JSON.stringify(rec),
-                  state: rec.status || rec.state || 'Open',
-                  priority: rec.severity || 'High'
+                  state: rec.state || rec.status || 'Open',
+                  raw_state: rec.raw_state,
+                  priority: rec.priority || rec.severity || 'High',
+                  raw_priority: rec.raw_priority,
+                  reviewer_note: rec.reviewer_note,
+                  has_reviewer_override: rec.has_reviewer_override
                 });
               }
             }
@@ -571,9 +750,10 @@ export class ReviewedInputAdapter extends BaseGRCAdapter {
         const matchesTable = src.table_name?.toLowerCase().includes(tableNamePattern);
         if (matchesKey || matchesTable) {
           if (Array.isArray(src.evidence_records)) {
-            for (const rec of src.evidence_records) {
-              const recId = rec.record_id || rec.sys_id || rec.id;
+            for (const rawRec of src.evidence_records) {
+              const recId = rawRec.record_id || rawRec.sys_id || rawRec.id;
               if (recId && allowed.has(recId)) {
+                const rec = applyReviewerRecordOverrides(rawRec, src.reviewer_note, task.reviewer_note);
                 records.push(rec);
               }
             }
