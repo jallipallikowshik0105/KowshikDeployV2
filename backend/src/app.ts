@@ -590,17 +590,23 @@ app.post('/api/run-agent', async (req, res) => {
   if (isSync) {
     try {
       const result = await runAgentExecution();
+      const tracesList = (jobRecord.trace?.spans || []).map((s: any, idx: number) => ({
+        spanId: s.spanId || s.meta?.spanId || `span_${s.name.replace(/[^a-zA-Z0-9_]/g, '_')}_${idx + 1}`,
+        name: s.name,
+        model: s.model || s.meta?.model || undefined,
+        durationMs: s.durationMs,
+        status: s.status,
+        attributes: s.attributes || s.meta || {},
+        meta: s.meta
+      }));
+
       if (isReviewedInput) {
         return res.json({
           ...result,
           jobId,
           traceId: jobRecord.traceId || null,
-          spans: (jobRecord.trace?.spans || []).map((s: any) => ({
-            name: s.name,
-            durationMs: s.durationMs,
-            status: s.status,
-            meta: s.meta
-          })),
+          traces: tracesList,
+          spans: tracesList,
           instanceId
         });
       }
@@ -611,19 +617,19 @@ app.post('/api/run-agent', async (req, res) => {
       return res.json({
         success: true,
         readOnly: isReadOnly,
+        dryRun: isReadOnly,
         agent,
         platform,
         instanceId,
         jobId,
         traceId: jobRecord.traceId || null,
-        spans: (jobRecord.trace?.spans || []).map((s: any) => ({
-          name: s.name,
-          durationMs: s.durationMs,
-          status: s.status,
-          meta: s.meta
-        })),
+        traces: tracesList,
+        spans: tracesList,
         adapterDiagnostics,
-        result,
+        result: {
+          ...(typeof result === 'object' ? result : {}),
+          traces: tracesList
+        },
         logs: jobRecord.logs
       });
     } catch (error: any) {

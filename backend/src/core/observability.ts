@@ -19,10 +19,13 @@ import { put, list, get } from '@vercel/blob';
 // ============================================================================
 
 export interface Span {
+  spanId?: string;
   name: string;                       // e.g. 'llm.generate', 'embeddings.batch', 'sf.query', 'sf.update'
+  model?: string;
   startedAt: string;
   durationMs: number;
   status: 'ok' | 'error' | 'fallback';
+  attributes?: Record<string, any>;
   meta: Record<string, any>;          // call-specific details (model, rows, dropped fields, ...)
 }
 
@@ -161,11 +164,17 @@ export function currentTrace(): Trace | undefined {
 export function recordSpan(name: string, startedMs: number, status: Span['status'], meta: Record<string, any> = {}): void {
   const trace = storage.getStore();
   if (!trace) return;
+  const spanId = meta.spanId || `span_${name.replace(/[^a-zA-Z0-9_]/g, '_')}_${trace.spans.length + 1}`;
+  const model = meta.model || undefined;
+  const attributes = { ...meta };
   trace.spans.push({
+    spanId,
     name,
+    model,
     startedAt: new Date(startedMs).toISOString(),
     durationMs: Date.now() - startedMs,
     status,
+    attributes,
     meta
   });
 }

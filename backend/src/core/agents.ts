@@ -505,6 +505,7 @@ export class ControlEffectivenessAgent {
       results,
       details: results,
       summary_narrative: summaryNarrative,
+      traces: tracer?.getSteps() || [],
       audit_metadata: {
         execution_mode: 'reviewed_input_only',
         external_queries_dispatched: 0,
@@ -1721,6 +1722,7 @@ export class InherentAssessmentAgent {
       results,
       details: results,
       summary_narrative: summaryNarrative,
+      traces: tracer?.getSteps() || [],
       audit_metadata: {
         execution_mode: 'reviewed_input_only',
         external_queries_dispatched: 0,

@@ -41,6 +41,10 @@ export class AgentTracer {
     return this.steps.length;
   }
 
+  getSteps(): TraceStep[] {
+    return [...this.steps];
+  }
+
   // ── HTML rendering ────────────────────────────────────────────────────────
   // Produces the same visual format as the ServiceNow-side audit trail:
   //   ✅ Processed
