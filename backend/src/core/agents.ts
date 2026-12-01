@@ -3897,7 +3897,7 @@ export class RiskControlMappingAgent {
       const rawWriteSummary = (this.adapter as any).writeRiskMappingSummary;
       if (typeof rawWriteSummary === 'function' && result.details?.narrative) {
         await writeVerified(tracer, `risk ${riskSysId} u_ai_recommendation`, () =>
-          rawWriteSummary.call(this.adapter, riskSysId, result.details.narrative)
+          rawWriteSummary.call(this.adapter, riskSysId, result.details.narrative, result.details)
         );
       }
     }
