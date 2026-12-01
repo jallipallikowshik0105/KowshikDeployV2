@@ -1659,13 +1659,11 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
     }
 
     const snBadge =
-      `<span style="display:inline-block;width:24px;height:24px;border-radius:50%;background:#032D42;text-align:center;line-height:24px;vertical-align:middle;margin-right:8px;">` +
-      `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;border:3px solid #62D84E;vertical-align:middle;"></span>` +
-      `</span>`;
+      `<span style="display:inline-block;width:24px;height:24px;border-radius:50%;background:#032D42;color:#62D84E;font-size:14px;font-weight:700;text-align:center;line-height:24px;vertical-align:middle;margin-right:8px;">&#10022;</span>`;
 
     return (
       `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:18px 20px;color:#1f2937;line-height:1.55;">` +
-      `<div style="margin-bottom:12px;">${snBadge}<span style="font-size:16px;font-weight:700;color:#032D42;vertical-align:middle;">Control Mapping Summary</span></div>` +
+      `<div style="margin-bottom:12px;line-height:24px;">${snBadge}<span style="display:inline-block;font-size:16px;font-weight:700;color:#032D42;line-height:24px;vertical-align:middle;">Control Mapping Summary</span></div>` +
       `<p style="margin:0 0 14px 0;font-size:13.5px;color:#374151;">${summaryHtml}</p>` +
       `<div style="background:#f5f3ff;border:1px solid #ede9fe;border-left:4px solid #7c3aed;border-radius:6px;padding:12px 16px;margin-bottom:12px;">` +
       `<div style="font-size:13px;font-weight:700;color:#6d28d9;margin-bottom:6px;">${rationaleTitle}</div>` +
