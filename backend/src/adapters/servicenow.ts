@@ -1,5 +1,5 @@
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, Factor, FactorResponse, Issue } from '../core/models';
+import { Risk, Control, TestEvidence, Factor, FactorResponse, Issue, ProcessDetails } from '../core/models';
 import axios from 'axios';
 import { AgentTracer } from '../core/tracer';
 import { recordSpan } from '../core/observability';
@@ -2994,5 +2994,193 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
     }
 
     return saved;
+  }
+
+  // ── Process-to-Risk Mapping Operations (FEM v1.2: process --exposed_to--> risk) ──
+
+  async getProcessDetails(processSysId: string): Promise<ProcessDetails | null> {
+    if (this.useLive) {
+      const candidateTables = ['sn_risk_process', 'cmdb_ci_business_process', 'sn_grc_process', 'sn_grc_profile'];
+      for (const table of candidateTables) {
+        try {
+          const results = await this.queryTable<any>(table, {
+            sysparm_query: `sys_id=${processSysId}`,
+            sysparm_limit: '1'
+          });
+          if (results && results.length > 0) {
+            const p = results[0];
+            const profileSysId =
+              getValue(p.u_entity) ||
+              getValue(p.profile) ||
+              getValue(p.business_unit) ||
+              getValue(p.department) ||
+              getValue(p.parent) ||
+              getValue(p.sys_id);
+            const profileName =
+              getDisplayValue(p.u_entity) ||
+              getDisplayValue(p.profile) ||
+              getDisplayValue(p.business_unit) ||
+              getDisplayValue(p.department) ||
+              getDisplayValue(p.parent) ||
+              getDisplayValue(p.u_name) ||
+              getDisplayValue(p.name) ||
+              'General';
+            return {
+              sysId: getValue(p.sys_id),
+              name: getDisplayValue(p.u_name) || getDisplayValue(p.name) || getDisplayValue(p.short_description) || 'Unnamed Process',
+              description: getDisplayValue(p.u_description) || getDisplayValue(p.description) || getDisplayValue(p.short_description) || '',
+              category: getDisplayValue(p.category) || getDisplayValue(p.type) || getDisplayValue(p.sys_class_name) || 'Business Process',
+              owner: getDisplayValue(p.owned_by) || getDisplayValue(p.owner) || '',
+              profileSysId,
+              profileName,
+              entityIds: profileSysId ? [profileSysId] : [],
+              entityNames: profileName ? [profileName] : []
+            };
+          }
+        } catch (e: any) {
+          console.warn(`[ServiceNowAdapter] Live getProcessDetails failed on ${table}: ${e.message}`);
+        }
+      }
+    }
+
+    const mock = sn_grc_profile.find(p => p.sys_id === processSysId) || sn_grc_profile[0];
+    if (!mock) return null;
+    return {
+      sysId: mock.sys_id,
+      name: mock.name,
+      description: mock.description,
+      category: mock.type,
+      profileSysId: mock.sys_id,
+      profileName: mock.name,
+      entityIds: [mock.sys_id],
+      entityNames: [mock.name]
+    };
+  }
+
+  async getAllProcesses(): Promise<ProcessDetails[]> {
+    if (this.useLive) {
+      const candidateTables = ['sn_risk_process', 'cmdb_ci_business_process', 'sn_grc_process', 'sn_grc_profile'];
+      for (const table of candidateTables) {
+        try {
+          const results = await this.queryTable<any>(table, {
+            sysparm_query: 'ORDERBYu_name^ORDERBYname',
+            sysparm_limit: '100'
+          });
+          if (results && results.length > 0) {
+            return results.map((p: any) => {
+              const profileSysId = getValue(p.u_entity) || getValue(p.profile) || getValue(p.business_unit) || getValue(p.sys_id);
+              const profileName = getDisplayValue(p.u_entity) || getDisplayValue(p.profile) || getDisplayValue(p.business_unit) || getDisplayValue(p.u_name) || getDisplayValue(p.name) || 'General';
+              return {
+                sysId: getValue(p.sys_id),
+                name: getDisplayValue(p.u_name) || getDisplayValue(p.name) || getDisplayValue(p.short_description) || 'Unnamed Process',
+                description: getDisplayValue(p.u_description) || getDisplayValue(p.description) || getDisplayValue(p.short_description) || '',
+                category: getDisplayValue(p.category) || getDisplayValue(p.type) || 'Business Process',
+                owner: getDisplayValue(p.owned_by) || getDisplayValue(p.owner) || '',
+                profileSysId,
+                profileName,
+                entityIds: profileSysId ? [profileSysId] : [],
+                entityNames: profileName ? [profileName] : []
+              };
+            });
+          }
+        } catch (e: any) {
+          console.warn(`[ServiceNowAdapter] Live getAllProcesses failed on ${table}: ${e.message}`);
+        }
+      }
+    }
+
+    return sn_grc_profile.map(p => ({
+      sysId: p.sys_id,
+      name: p.name,
+      description: p.description,
+      category: p.type,
+      profileSysId: p.sys_id,
+      profileName: p.name,
+      entityIds: [p.sys_id],
+      entityNames: [p.name]
+    }));
+  }
+
+  async getMappedRisksForProcess(processSysId: string): Promise<string[]> {
+    if (this.useLive) {
+      const mapped = new Set<string>();
+      const candidateM2m = [
+        { table: 'sn_risk_m2m_proc_risk', processField: 'u_sn_risk_process', riskField: 'u_sn_risk_risk' },
+        { table: 'sn_risk_m2m_process_risk', processField: 'cmdb_ci_business_process', riskField: 'sn_risk_risk' },
+        { table: 'sn_risk_m2m_process_risk', processField: 'process', riskField: 'risk' }
+      ];
+      for (const m of candidateM2m) {
+        try {
+          const rows = await this.queryTable<any>(m.table, {
+            sysparm_query: `${m.processField}=${processSysId}`,
+            sysparm_fields: m.riskField
+          });
+          for (const row of rows || []) {
+            const rId = getValue(row[m.riskField]);
+            if (rId) mapped.add(rId);
+          }
+          if (mapped.size > 0) return Array.from(mapped);
+        } catch {
+          // try next candidate
+        }
+      }
+      return Array.from(mapped);
+    }
+    return [];
+  }
+
+  async writeProcessRiskMapping(
+    processSysId: string,
+    matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
+    justification: string,
+    gaps: string,
+    summaryHtml?: string
+  ): Promise<boolean> {
+    if (this.useLive) {
+      let allVerified = true;
+      for (const risk of matchedRisks) {
+        let linked = false;
+        const attempts = [
+          { table: 'sn_risk_m2m_proc_risk', payload: { u_sn_risk_process: processSysId, u_sn_risk_risk: risk.sysId } },
+          { table: 'sn_risk_m2m_process_risk', payload: { sn_risk_risk: risk.sysId, cmdb_ci_business_process: processSysId } },
+          { table: 'sn_risk_m2m_process_risk', payload: { risk: risk.sysId, process: processSysId } }
+        ];
+        for (const attempt of attempts) {
+          try {
+            const persisted = await this.postRecord(attempt.table, attempt.payload);
+            if (this.isVerified(persisted, Object.keys(attempt.payload))) {
+              linked = true;
+              break;
+            }
+          } catch {
+            // try alternate table/field names
+          }
+        }
+        if (!linked) {
+          console.warn(`[ServiceNow LIVE UPDATE] Could not verify process-risk link for risk ${risk.sysId} on process ${processSysId}.`);
+          allVerified = false;
+        }
+      }
+
+      if (summaryHtml) {
+        for (const table of ['sn_risk_process', 'cmdb_ci_business_process', 'sn_grc_process', 'sn_grc_profile']) {
+          try {
+            await this.putRecord(table, processSysId, { u_ai_recommendation: summaryHtml });
+            break;
+          } catch {
+            // try next table
+          }
+        }
+      }
+      return allVerified;
+    }
+
+    console.warn(
+      `\n================================================================================\n` +
+      `  ⚠️  MOCK-MODE WRITE [Instance: '${this.instanceId}'] - writeProcessRiskMapping\n` +
+      `  ⚠️  Process: ${processSysId}, Matched Risks: ${matchedRisks.length}\n` +
+      `================================================================================\n`
+    );
+    return true;
   }
 }

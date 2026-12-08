@@ -39,7 +39,8 @@ import {
   IssueIdentificationAgent,
   AuthorityDocumentCitationAgent,
   CitationRiskMappingAgent,
-  ObligationControlObjectiveMappingAgent
+  ObligationControlObjectiveMappingAgent,
+  ProcessRiskMappingAgent
 } from './core/agents';
 import { withTrace, currentTrace, recentTraces, computeStats } from './core/observability';
 import { runIntegrityScan } from './core/integrity_scan';
@@ -305,7 +306,8 @@ app.get('/api/platforms', (req, res) => {
       { id: 'issue-identification', name: 'Issue Identification Agent', description: 'Drafts a tracked issue for a risk, given its sys_id — trigger is external (e.g. a ServiceNow client script), not scan-based.' },
       { id: 'authority-document-citation', name: 'LRR Obligation Mapping Agent', description: 'Maps authority documents to obligations with semantic matching and priority analysis.' },
       { id: 'citation-risk-mapping', name: 'Citation to Risk Mapping Agent', description: 'Maps citations/obligations to breachable entity risks with ranked candidate evaluation, gap identification, and over-mapping detection.' },
-      { id: 'obligation-control-objective-mapping', name: 'Obligation-Control Objective Mapping Agent', description: 'Maps obligations to control objectives using a multi-pass evaluation and gap analysis loop.' }
+      { id: 'obligation-control-objective-mapping', name: 'Obligation-Control Objective Mapping Agent', description: 'Maps obligations to control objectives using a multi-pass evaluation and gap analysis loop.' },
+      { id: 'process-risk-mapping', name: 'Process-to-Risk Mapping Agent', description: 'Maps business processes to relevant risks scoped to their owning entities or business units (FEM process -> risk).' }
     ]
   });
 });
@@ -371,7 +373,7 @@ app.post('/api/run-agent', async (req, res) => {
   const targetId = isReviewedInput
     ? (req.body.targetId || req.body.risk?.id || req.body.snapshot_id || 'reviewed_target')
     : (isDirectData
-      ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || `in_memory_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`)
+      ? (req.body.targetId || dataPayload.risk?.id || dataPayload.risk?.sysId || dataPayload.process?.id || dataPayload.process?.sysId || `in_memory_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`)
       : req.body.targetId);
 
   const instanceId = req.instanceId; // ✅ From isolation middleware
@@ -439,7 +441,7 @@ app.post('/api/run-agent', async (req, res) => {
     });
   }
 
-  if (!['control-effectiveness', 'inherent-assessment', 'risk-control-mapping', 'issue-identification', 'authority-document-citation', 'lrr-obligation-mapping', 'regulatory-decomposition', 'citation-risk-mapping', 'obligation-control-objective-mapping'].includes(agent)) {
+  if (!['control-effectiveness', 'inherent-assessment', 'risk-control-mapping', 'issue-identification', 'authority-document-citation', 'lrr-obligation-mapping', 'regulatory-decomposition', 'citation-risk-mapping', 'obligation-control-objective-mapping', 'process-risk-mapping', 'process-to-risk-mapping'].includes(agent)) {
     return res.status(400).json({
       error: `Unsupported agent action: ${agent}`,
       instanceId
@@ -540,6 +542,8 @@ app.post('/api/run-agent', async (req, res) => {
                 agentResult = await new CitationRiskMappingAgent(adapter, llmClient).execute(targetId);
               } else if (agent === 'obligation-control-objective-mapping') {
                 agentResult = await new ObligationControlObjectiveMappingAgent(adapter, llmClient).execute(targetId);
+              } else if (agent === 'process-risk-mapping' || agent === 'process-to-risk-mapping') {
+                agentResult = await new ProcessRiskMappingAgent(adapter, llmClient).execute(targetId, agentOptions);
               } else {
                 agentResult = await new RiskControlMappingAgent(adapter, llmClient).execute(targetId, agentOptions);
               }

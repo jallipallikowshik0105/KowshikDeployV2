@@ -232,3 +232,16 @@ export const RegulatoryDecompositionResultSchema = z.object({
 });
 export type RegulatoryDecompositionResult = z.infer<typeof RegulatoryDecompositionResultSchema>;
 
+// Process-to-Risk Mapping (FEM v1.2: process --exposed_to--> risk, scoped by entity / business unit)
+export interface ProcessDetails {
+  sysId: string;
+  name: string;
+  description: string;
+  category?: string;
+  owner?: string;
+  profileSysId: string;
+  profileName: string;
+  entityIds?: string[];
+  entityNames?: string[];
+}
+

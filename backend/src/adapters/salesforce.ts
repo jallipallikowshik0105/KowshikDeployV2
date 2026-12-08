@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, Factor, FactorResponse } from '../core/models';
+import { Risk, Control, TestEvidence, Factor, FactorResponse, ProcessDetails } from '../core/models';
 import { recordSpan } from '../core/observability';
 
 export function convertHtmlToPlainText(html: string): string {
@@ -1309,6 +1309,53 @@ export class SalesforceAdapter extends BaseGRCAdapter {
 
   async writeAuthorityDocumentSummary(authorityDocSysId: string, text: string): Promise<boolean> {
     console.log(`[SalesforceAdapter] Authority document ${authorityDocSysId} -> AI Recommendation narrative written.`);
+    return true;
+  }
+
+  async getProcessDetails(processSysId: string): Promise<ProcessDetails | null> {
+    if (this.useLive) {
+      try {
+        const rows = await this.querySOQL<any>(
+          `SELECT Id, Name, grc__Description__c, grc__Business_Unit__c, grc__Business_Unit__r.Name FROM grc__Business_Process__c WHERE Id = '${processSysId}' LIMIT 1`
+        );
+        if (rows && rows.length > 0) {
+          const p = rows[0];
+          const profileSysId = p.grc__Business_Unit__c || p.Id;
+          const profileName = p.grc__Business_Unit__r?.Name || p.Name || 'General';
+          return {
+            sysId: p.Id,
+            name: p.Name,
+            description: p.grc__Description__c || '',
+            category: 'Business Process',
+            profileSysId,
+            profileName,
+            entityIds: profileSysId ? [profileSysId] : [],
+            entityNames: profileName ? [profileName] : []
+          };
+        }
+      } catch (e: any) {
+        console.warn(`[SalesforceAdapter] Live getProcessDetails failed: ${e.message}`);
+      }
+    }
+    return {
+      sysId: processSysId,
+      name: 'Enterprise Business Process (Mock)',
+      description: 'Core operational workflow scoped to the entity/business unit.',
+      category: 'Business Process',
+      profileSysId: 'sf_bu_001',
+      profileName: 'Enterprise Operations',
+      entityIds: ['sf_bu_001'],
+      entityNames: ['Enterprise Operations']
+    };
+  }
+
+  async writeProcessRiskMapping(
+    processSysId: string,
+    matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
+    justification: string,
+    gaps: string
+  ): Promise<boolean> {
+    console.log(`[SalesforceAdapter] Mapped ${matchedRisks.length} risk(s) to process ${processSysId}.`);
     return true;
   }
 }

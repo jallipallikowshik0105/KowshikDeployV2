@@ -1,5 +1,5 @@
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse } from '../core/models';
+import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails } from '../core/models';
 
 export interface InMemoryAgentPayload {
   risk?: {
@@ -651,7 +651,66 @@ export class InMemoryAdapter extends BaseGRCAdapter {
 
   // Read Operations
   async getAllRisks(): Promise<Risk[]> {
+    const rawRisks = (this.rawData as any).risks;
+    if (Array.isArray(rawRisks) && rawRisks.length > 0) {
+      return rawRisks.map((r: any, idx: number) => ({
+        sysId: r.sysId || r.id || `in_memory_risk_${idx + 1}`,
+        name: r.name || 'Unnamed Risk',
+        description: r.description || '',
+        category: r.category || 'Operational',
+        profileSysId: r.profileSysId || r.entityId || r.businessUnitId || 'in_memory_entity_001',
+        profileName: r.profileName || r.entity || r.businessUnit || 'Default Entity'
+      }));
+    }
     return [this.riskRecord];
+  }
+
+  async getProcessDetails(processSysId: string): Promise<ProcessDetails | null> {
+    const p = (this.rawData as any).process;
+    if (!p) return null;
+    const entityIds: string[] = Array.isArray(p.entityIds)
+      ? p.entityIds
+      : Array.isArray(p.businessUnitIds)
+        ? p.businessUnitIds
+        : [p.profileSysId || p.entityId || p.businessUnitId || 'in_memory_entity_001'].filter(Boolean);
+    const entityNames: string[] = Array.isArray(p.entityNames)
+      ? p.entityNames
+      : Array.isArray(p.businessUnits)
+        ? p.businessUnits
+        : [p.profileName || p.entity || p.businessUnit || 'Default Entity'].filter(Boolean);
+    return {
+      sysId: p.sysId || p.id || processSysId,
+      name: p.name || 'Unnamed Process',
+      description: p.description || '',
+      category: p.category || p.type || 'Business Process',
+      owner: p.owner || '',
+      profileSysId: entityIds[0] || 'in_memory_entity_001',
+      profileName: entityNames[0] || 'Default Entity',
+      entityIds,
+      entityNames
+    };
+  }
+
+  async getMappedRisksForProcess(processSysId: string): Promise<string[]> {
+    const mapped = (this.rawData as any).alreadyMappedRiskIds;
+    return Array.isArray(mapped) ? mapped.map(String) : [];
+  }
+
+  async writeProcessRiskMapping(
+    processSysId: string,
+    matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
+    justification: string,
+    gaps: string
+  ): Promise<boolean> {
+    (this.recordedWrites as any).processRiskMappings = (this.recordedWrites as any).processRiskMappings || [];
+    (this.recordedWrites as any).processRiskMappings.push({
+      processSysId,
+      matchedRisks,
+      justification,
+      gaps,
+      timestamp: new Date().toISOString()
+    });
+    return true;
   }
 
   async getRisk(riskSysId: string): Promise<Risk | null> {

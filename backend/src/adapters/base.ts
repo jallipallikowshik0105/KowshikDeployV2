@@ -1,4 +1,4 @@
-import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse } from '../core/models';
+import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails } from '../core/models';
 import { FieldMetadata, PlatformTerminology, FieldRelationship } from '../core/generated_adapter_config';
 
 export abstract class BaseGRCAdapter {
@@ -135,5 +135,25 @@ export abstract class BaseGRCAdapter {
     change_type?: string;
   }>): Promise<any[]> {
     return [];
+  }
+
+  // Process-to-Risk Mapping Operations (FEM v1.2: process --exposed_to--> risk)
+  async getProcessDetails(processSysId: string): Promise<ProcessDetails | null> {
+    return null;
+  }
+  async getAllProcesses(): Promise<ProcessDetails[]> {
+    return [];
+  }
+  async getMappedRisksForProcess(processSysId: string): Promise<string[]> {
+    return [];
+  }
+  async writeProcessRiskMapping(
+    processSysId: string,
+    matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
+    justification: string,
+    gaps: string,
+    summaryHtml?: string
+  ): Promise<boolean> {
+    return true;
   }
 }

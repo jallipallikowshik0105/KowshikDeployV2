@@ -6,7 +6,7 @@
 import axios from 'axios';
 import { BaseGRCAdapter } from '../adapters/base';
 import { BaseLLMClient, ToolDeclaration } from '../llm/llm_client';
-import { Risk, Control, TestEvidence, Factor } from './models';
+import { Risk, Control, TestEvidence, Factor, ProcessDetails } from './models';
 import { AgentTracer } from './tracer';
 import { FieldMetadataUtils } from './field_metadata_utils';
 import { promptLoader } from './markdown_prompt_loader';
@@ -5761,6 +5761,261 @@ Return JSON with this exact structure:
         narrative
       }
     };
+
+    tracer.log('COMPLETE', result);
+    return result;
+  }
+}
+
+// ============================================================================
+// 8. Process-to-Risk Mapping Agent (FEM v1.2: process --exposed_to--> risk)
+// ============================================================================
+// Maps a business process to relevant risks scoped to its owning entities /
+// business units. Strictly enforces FEM v1.2 (process -> risk; never
+// process -> control directly).
+export class ProcessRiskMappingAgent {
+  private static readonly DESC_LIMIT = 250;
+
+  constructor(private adapter: BaseGRCAdapter, private llm: BaseLLMClient) { }
+
+  async execute(processSysId: string, options?: { readOnly?: boolean; dryRun?: boolean }) {
+    const isReadOnly = Boolean(options?.readOnly || options?.dryRun);
+    const tracer = new AgentTracer();
+    tracer.log('START', { processSysId, readOnly: isReadOnly });
+
+    const processDetails: ProcessDetails | null = await this.adapter.getProcessDetails(processSysId);
+    if (!processDetails) {
+      tracer.log('ERROR', { error: 'Process not found' });
+      return {
+        success: false,
+        readOnly: isReadOnly,
+        message: 'Process not found',
+        details: {
+          processId: processSysId,
+          processName: '',
+          entities: [] as string[],
+          totalRisksEvaluated: 0,
+          matches: [] as Array<{ sysId: string; name: string; category: string; entity: string; reason: string }>,
+          rejected: [] as Array<{ sysId: string; name: string; category: string; entity: string; reason: string }>,
+          justification: '',
+          gaps: '',
+          recommendations: '',
+          narrative: ''
+        }
+      };
+    }
+
+    const entityIds = new Set(
+      [processDetails.profileSysId, ...(processDetails.entityIds || [])].map(s => s.trim()).filter(Boolean)
+    );
+    const entityNames = new Set(
+      [processDetails.profileName, ...(processDetails.entityNames || [])].map(s => s.trim().toLowerCase()).filter(Boolean)
+    );
+
+    const allRisks = await this.adapter.getAllRisks();
+    let candidateRisks = allRisks.filter(r =>
+      (r.profileSysId && entityIds.has(r.profileSysId.trim())) ||
+      (r.profileName && entityNames.has(r.profileName.trim().toLowerCase()))
+    );
+
+    let scopeNote = '';
+    if (candidateRisks.length === 0 && allRisks.length > 0) {
+      candidateRisks = allRisks;
+      scopeNote = `No risks were tagged directly to ${processDetails.profileName}; evaluated all ${allRisks.length} available risk(s) across the register.`;
+      tracer.log('INFO', { message: scopeNote });
+    }
+
+    const alreadyMappedIds = new Set(
+      (await this.adapter.getMappedRisksForProcess?.(processSysId)) || []
+    );
+
+    tracer.log('INFO', {
+      processName: processDetails.name,
+      entities: Array.from(new Set([processDetails.profileName, ...(processDetails.entityNames || [])].filter(Boolean))),
+      candidateRisksCount: candidateRisks.length,
+      alreadyMappedCount: alreadyMappedIds.size
+    });
+
+    if (candidateRisks.length === 0) {
+      const narrative = [
+        `${htmlLabel('SUMMARY:')} No candidate risks exist for process "${htmlEscape(processDetails.name)}" (${htmlEscape(processDetails.profileName)}).`,
+        `${htmlLabel('GAPS:')} No risks found in the owning entity/business unit register to map against this process.`
+      ].join('<br><br>');
+
+      return {
+        success: true,
+        readOnly: isReadOnly,
+        message: 'No candidate risks found for process entities/business units.',
+        details: {
+          processId: processDetails.sysId,
+          processName: processDetails.name,
+          entities: Array.from(new Set([processDetails.profileName, ...(processDetails.entityNames || [])].filter(Boolean))),
+          totalRisksEvaluated: 0,
+          matches: [],
+          rejected: [],
+          justification: 'No candidate risks available in entity/business unit register.',
+          gaps: 'No risks exist for the process entity/business unit.',
+          recommendations: 'Create entity risks before mapping process exposures.',
+          narrative,
+          verified: true
+        }
+      };
+    }
+
+    const riskListBlock = candidateRisks.map((r, idx) =>
+      `[${idx + 1}] Name: ${r.name} | Category: ${(r as any).category || 'Operational'} | Entity: ${r.profileName || 'General'} | Desc: ${(r.description || 'No description').substring(0, ProcessRiskMappingAgent.DESC_LIMIT)}`
+    ).join('\n');
+
+    const entityDisplay = Array.from(
+      new Set([processDetails.profileName, ...(processDetails.entityNames || [])].filter(Boolean))
+    ).join(', ') || 'General';
+
+    const prompt = `You are a GRC Process-to-Risk Mapping expert following the Foundational Element Model (FEM v1.2: process --exposed_to--> risk).
+
+PROCESS DETAILS:
+Name: ${processDetails.name}
+Category: ${processDetails.category || 'Business Process'}
+Owner: ${processDetails.owner || 'Unassigned'}
+Entities / Business Units: ${entityDisplay}
+Description: ${(processDetails.description || 'No description provided.').substring(0, 800)}
+
+CANDIDATE ENTITY / BUSINESS UNIT RISKS:
+${riskListBlock}
+
+TASK:
+1. Evaluate which candidate risks genuinely expose this process (FEM "exposed_to" relationship).
+2. Return matching risks in 'matched_risks' with a concise reason grounded in the process description and entity scope.
+3. Return non-matching candidate risks in 'rejected_risks' with a concise reason why they do not apply to this process.
+4. Identify any process risk exposure gaps in 'gaps' and actionable next steps in 'recommendation'.
+5. Do NOT map controls directly to the process; only map risks.`;
+
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        matched_risks: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              index: { type: 'INTEGER' },
+              reason: { type: 'STRING' }
+            },
+            required: ['index', 'reason']
+          }
+        },
+        rejected_risks: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              index: { type: 'INTEGER' },
+              reason: { type: 'STRING' }
+            },
+            required: ['index', 'reason']
+          }
+        },
+        justification: { type: 'STRING' },
+        gaps: { type: 'STRING' },
+        recommendation: { type: 'STRING' }
+      },
+      required: ['matched_risks', 'rejected_risks', 'justification', 'gaps', 'recommendation']
+    };
+
+    tracer.log('REQUEST', { prompt_preview: prompt.substring(0, 600) });
+    const response = await this.llm.generateStructuredOutput<{
+      matched_risks: Array<{ index: number; reason: string }>;
+      rejected_risks: Array<{ index: number; reason: string }>;
+      justification: string;
+      gaps: string;
+      recommendation: string;
+    }>(prompt, 'You are a GRC expert mapping business processes to entity/business-unit risks under FEM v1.2.', schema);
+
+    const resolvePool = (items: Array<{ index: number; reason: string }> | undefined) =>
+      (items || [])
+        .map(item => {
+          const r = candidateRisks[item.index - 1];
+          return r
+            ? { sysId: r.sysId, name: r.name, category: (r as any).category || 'Operational', entity: r.profileName || entityDisplay, reason: item.reason }
+            : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const allMatches = resolvePool(response.matched_risks);
+    const rejected = resolvePool(response.rejected_risks);
+    const mentioned = new Set([
+      ...(response.matched_risks || []).map(m => m.index),
+      ...(response.rejected_risks || []).map(r => r.index)
+    ]);
+    for (let i = 0; i < candidateRisks.length; i++) {
+      if (!mentioned.has(i + 1)) {
+        const r = candidateRisks[i];
+        rejected.push({
+          sysId: r.sysId,
+          name: r.name,
+          category: (r as any).category || 'Operational',
+          entity: r.profileName || entityDisplay,
+          reason: 'Not selected as a direct exposure for this process.'
+        });
+      }
+    }
+
+    const newMatchesToWrite = allMatches.filter(m => !alreadyMappedIds.has(m.sysId));
+    const carriedCount = allMatches.length - newMatchesToWrite.length;
+
+    const narrative = [
+      `${htmlLabel('SUMMARY:')} Mapped ${allMatches.length} risk(s) to process "${htmlEscape(processDetails.name)}" (${htmlEscape(entityDisplay)})${carriedCount > 0 ? ` (${carriedCount} already mapped, ${newMatchesToWrite.length} newly added)` : ''}. Rejected ${rejected.length} risk(s).`,
+      `${htmlLabel('RATIONALE:')}<br>${htmlEscape(response.justification || 'Not provided')}`,
+      `${htmlLabel('GAPS:')}<br>${htmlEscape(response.gaps || 'None identified')}`,
+      ...(response.recommendation ? [`${htmlLabel('RECOMMENDATIONS:')}<br>${htmlEscape(response.recommendation)}`] : []),
+      ...(scopeNote ? [htmlEscape(scopeNote)] : [])
+    ].join('<br><br>');
+
+    const verified = isReadOnly
+      ? true
+      : await writeVerified(tracer, `process-risk mapping for ${processSysId}`, () =>
+        this.adapter.writeProcessRiskMapping(
+          processSysId,
+          newMatchesToWrite.map(m => ({ sysId: m.sysId, name: m.name, reason: m.reason })),
+          response.justification || '',
+          response.gaps || '',
+          narrative
+        )
+      );
+
+    const result = {
+      success: true,
+      readOnly: isReadOnly,
+      message: `Mapped ${allMatches.length} risk(s) to process "${processDetails.name}" (${newMatchesToWrite.length} new). Rejected ${rejected.length} risk(s).${isReadOnly ? ' (read-only mode)' : ''}`,
+      details: {
+        processId: processDetails.sysId,
+        processName: processDetails.name,
+        entities: Array.from(new Set([processDetails.profileName, ...(processDetails.entityNames || [])].filter(Boolean))),
+        totalRisksEvaluated: candidateRisks.length,
+        matches: allMatches,
+        rejected,
+        justification: response.justification || '',
+        gaps: response.gaps || '',
+        recommendations: response.recommendation || '',
+        narrative,
+        verified
+      }
+    };
+
+    if (!isReadOnly) {
+      const writeTraceM = (this.adapter as any).writeObservabilityTrace;
+      if (typeof writeTraceM === 'function') {
+        try {
+          await writeTraceM.call(this.adapter, {
+            agentName: 'ProcessRiskMappingAgent',
+            targetId: processSysId,
+            outcome: 'mapped',
+            results: result.details,
+            html: tracer.renderHtml('ProcessRiskMappingAgent', processDetails.name || processSysId),
+            summary: result.message
+          });
+        } catch (_) { /* observability is best-effort */ }
+      }
+    }
 
     tracer.log('COMPLETE', result);
     return result;
