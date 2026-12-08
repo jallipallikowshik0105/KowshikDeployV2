@@ -4923,8 +4923,11 @@ export class AuthorityDocumentCitationAgent {
     structuredFeed?: any;
     scenario?: 'feed_reconciliation' | 'manual_maintenance' | 'greenfield_build';
     previousVersionDocSysId?: string;
+    readOnly?: boolean;
+    dryRun?: boolean;
   }): Promise<{
     success: boolean;
+    readOnly?: boolean;
     message: string;
     details: {
       authorityName: string;
@@ -4946,8 +4949,9 @@ export class AuthorityDocumentCitationAgent {
       narrative: string;
     };
   }> {
+    const isReadOnly = Boolean(options?.readOnly || options?.dryRun);
     const tracer = new AgentTracer();
-    tracer.log('START', { targetId, options });
+    tracer.log('START', { targetId, options, readOnly: isReadOnly });
 
     const todayDate = new Date().toISOString().split('T')[0];
 
@@ -5236,9 +5240,9 @@ CRITICAL RULES:
     const staleObligations = llmResult.stale_obligations || [];
     const feedDivergences = llmResult.feed_divergences || [];
 
-    // 5. Persist decomposed single-duty obligations into ServiceNow / target GRC platform
+    // 5. Persist decomposed single-duty obligations into ServiceNow / target GRC platform (skipped in read-only mode)
     let savedRecords: any[] = [];
-    if (typeof (this.adapter as any).saveDecomposedObligations === 'function') {
+    if (!isReadOnly && typeof (this.adapter as any).saveDecomposedObligations === 'function') {
       try {
         savedRecords = await (this.adapter as any).saveDecomposedObligations(docSysId, decomposed);
       } catch (err: any) {
@@ -5324,9 +5328,9 @@ CRITICAL RULES:
 
     const narrative = narrativeLines.join('<br>');
 
-    // 7. Write narrative back to authority document's u_ai_recommendation
+    // 7. Write narrative back to authority document's u_ai_recommendation (skipped in read-only mode)
     const rawWriteDocSummary = (this.adapter as any).writeAuthorityDocumentSummary;
-    if (typeof rawWriteDocSummary === 'function' && docSysId) {
+    if (!isReadOnly && typeof rawWriteDocSummary === 'function' && docSysId) {
       try {
         await writeVerified(tracer, `authority document ${docSysId} u_ai_recommendation`, () =>
           rawWriteDocSummary.call(this.adapter, docSysId, narrative)
@@ -5336,9 +5340,9 @@ CRITICAL RULES:
       }
     }
 
-    // 8. Observability trace
+    // 8. Observability trace (skipped in read-only mode)
     const writeTraceM = (this.adapter as any).writeObservabilityTrace;
-    if (typeof writeTraceM === 'function') {
+    if (!isReadOnly && typeof writeTraceM === 'function') {
       try {
         await writeTraceM.call(this.adapter, {
           agentName: 'AuthorityDocumentCitationAgent',
@@ -5364,7 +5368,8 @@ CRITICAL RULES:
 
     const result = {
       success: true,
-      message: `Decomposed ${decomposed.length} single-duty obligation(s) (${newCreatedCount} proposed new, ${existingMappedCount} linked existing), classified ${nonDuties.length} non-obligation item(s)`,
+      readOnly: isReadOnly,
+      message: `Decomposed ${decomposed.length} single-duty obligation(s) (${newCreatedCount} proposed new, ${existingMappedCount} linked existing), classified ${nonDuties.length} non-obligation item(s)${isReadOnly ? ' (read-only mode)' : ''}`,
       details: {
         authorityName,
         scenario,
