@@ -1,9 +1,11 @@
 # AI Agent Evaluation & Trace Specification (`EVALS_SPECIFICATION.md`)
 
-This document serves as the canonical technical specification for the **AI Evaluations (Evals) Team**, **Enterprise Architects**, and **Risk Engineering Leads**. It provides the complete end-to-end schemas, execution sequences, OpenTelemetry trace spans, and benchmark assertions for the three core GRC agents:
+This document serves as the canonical technical specification for the **AI Evaluations (Evals) Team**, **Enterprise Architects**, and **Risk Engineering Leads**. It provides the complete end-to-end schemas, execution sequences, OpenTelemetry trace spans, and benchmark assertions for the core GRC agents:
 1. **Risk Control Mapping Agent (`risk-control-mapping`)**
 2. **Inherent Risk Assessment Agent (`inherent-assessment`)**
 3. **Control Effectiveness Assessment Agent (`control-effectiveness`)**
+4. **LLR Obligation Mapping Agent (`lrr-obligation-mapping` / `llr-obligation-mapping` / `authority-document-citation`)**
+5. **Process-to-Risk Mapping Agent (`process-risk-mapping` / `process-to-risk-mapping`)**
 
 ---
 
@@ -15,6 +17,8 @@ This document serves as the canonical technical specification for the **AI Evalu
 5. [Agent 2: Inherent Risk Assessment Specification](#5-agent-2-inherent-risk-assessment-specification)
 6. [Agent 3: Control Effectiveness Assessment Specification](#6-agent-3-control-effectiveness-assessment-specification)
 7. [Scoring, Summation & Residual Risk Matrix](#7-scoring-summation--residual-risk-matrix)
+8. [Agent 4: LLR Obligation Mapping Specification](#8-agent-4-llr-obligation-mapping-specification)
+9. [Agent 5: Process-to-Risk Mapping Specification](#9-agent-5-process-to-risk-mapping-specification)
 
 ---
 
@@ -765,3 +769,305 @@ $$\text{Residual Risk} = \text{Inherent Exposure} - \text{Overall Control Mitiga
 | **High** | **Effective** | Reduces 2 tiers | **Low** |
 | **High** | **Partially Effective** | Reduces 1 tier | **Moderate** |
 | **High** | **Ineffective** | 0 tiers (No mitigation) | **High** *(Unmitigated)* |
+
+---
+
+## 8. Agent 4: LLR Obligation Mapping Specification
+
+### Mission
+Decomposes regulatory authority documents (`REG-`) into granular, single-duty enforceable compliance obligations (`OBL-`) under **FEM-RD-01 through FEM-RD-10** (`AuthorityDocumentCitationAgent`). Separates enforceable duties from non-duty text (definitions, preambles, commentary), detects duplicates against the existing obligation library, tracks version deltas, and preserves `readOnly: true` dry-run isolation.
+
+* **Accepted `agent` identifiers**: `"lrr-obligation-mapping"`, `"llr-obligation-mapping"`, `"authority-document-citation"`, `"regulatory-decomposition"`
+
+### A. Input Payload
+```json
+{
+  "agent": "llr-obligation-mapping",
+  "platform": "servicenow",
+  "targetId": "auth_doc_002",
+  "instanceId": "instance_004",
+  "sync": true,
+  "readOnly": true,
+  "rawText": "Section 4.1: Firms must encrypt customer PII at rest and in transit. Section 4.2 (Definition): 'Customer PII' means any non-public personal information...",
+  "url": "https://regulator.example.gov/rules/section-4",
+  "scenario": "greenfield_build",
+  "previousVersionDocSysId": ""
+}
+```
+
+### B. Trace Spans (OpenTelemetry Specification)
+```json
+{
+  "traceId": "trace_llr_74192038412",
+  "agent": "llr-obligation-mapping",
+  "totalDurationMs": 3180,
+  "spans": [
+    {
+      "spanId": "span_llr_ingest",
+      "name": "adapter.ingest_authority_document",
+      "durationMs": 12,
+      "attributes": { "targetId": "auth_doc_002", "scenario": "greenfield_build", "existingLibraryCount": 42, "readOnly": true }
+    },
+    {
+      "spanId": "span_llr_decompose",
+      "name": "llm.regulatory_decomposition",
+      "model": "gemini-2.5-flash",
+      "durationMs": 1840,
+      "attributes": {
+        "decomposedCount": 1,
+        "nonDutyCount": 1,
+        "decisions": {
+          "Section 4 > § 4.1": "OBLIGATION (Single-duty: Encrypt customer PII at rest and in transit — in_scope)",
+          "Section 4 > § 4.2": "NON_DUTY (Definition clause excluded with reason)"
+        }
+      }
+    },
+    {
+      "spanId": "span_llr_dedup_delta",
+      "name": "llm.dedup_and_delta",
+      "model": "gemini-2.5-flash",
+      "durationMs": 890,
+      "attributes": {
+        "deltaSummary": { "added": 1, "amended": 0, "withdrawn": 0, "unchanged": 0 },
+        "duplicate_status": "unique"
+      }
+    },
+    {
+      "spanId": "span_llr_verify",
+      "name": "verification.dual_model_check",
+      "model": "groq/llama-3.3-70b-versatile",
+      "durationMs": 438,
+      "attributes": { "verdict": "CONCUR", "hardVeto": false }
+    }
+  ]
+}
+```
+
+#### Detailed Span-by-Span Execution & Model Breakdown
+
+1. **`span_llr_ingest` (`adapter.ingest_authority_document` — Platform / In-Memory Adapter, 12ms)**:
+   - Fetches the authority document record (`getAuthorityDocumentDetails`) or uses `rawText` / `structuredFeed` / `url`.
+   - Loads existing obligation library records (`getAllObligations`) for duplicate detection (`FEM-RD-05`) and optional prior document version (`FEM-RD-06`).
+
+2. **`span_llr_decompose` (`llm.regulatory_decomposition` — Google Gemini 2.5 Flash, 1840ms)**:
+   - **Single-Duty Extraction (`FEM-RD-02`, `FEM-RD-03`)**: Splits multi-duty passages into atomic enforceable duties while preserving full hierarchy in `citation_reference` (`Section 4 > § 4.1`).
+   - **Non-Duty Classification (`FEM-RD-04`)**: Isolates definitions, scope statements, recitals, and commentary into `classifiedNonDuties[]` with explicit `exclusion_reason` rather than silently dropping text.
+   - **Applicability Reasoning (`FEM-RD-07`)**: Assigns `in_scope` or `out_of_scope` with per-obligation `applicability_rationale`.
+
+3. **`span_llr_dedup_delta` (`llm.dedup_and_delta` — Google Gemini 2.5 Flash, 890ms)**:
+   - **Duplicate & Delta Analysis (`FEM-RD-05`, `FEM-RD-06`)**: Classifies each duty as `unique`, `exact_duplicate`, or `near_duplicate` against the library and computes `added / amended / withdrawn / unchanged` counts.
+   - **Read-Only Guard**: When `readOnly: true`, `saveDecomposedObligations`, `writeAuthorityDocumentSummary`, and `writeObservabilityTrace` are skipped.
+
+4. **`span_llr_verify` (`verification.dual_model_check` — Groq / Llama-3.3-70B, 438ms)**:
+   - **Independent Verification Gate (`SKILL-11`)**: Cross-examines extracted duties and `applicability_rationale` against the raw regulatory passage to confirm no fabricated duties or misclassified definitions (`hardVeto: false`).
+
+### C. Output Response
+```json
+{
+  "success": true,
+  "readOnly": true,
+  "message": "Decomposed 1 single-duty obligation(s) (1 proposed new, 0 linked existing), classified 1 non-obligation item(s) (read-only mode)",
+  "details": {
+    "authorityName": "Customer Data Protection Regulation",
+    "scenario": "greenfield_build",
+    "isFirstPassGreenfield": true,
+    "documentUrl": "https://regulator.example.gov/rules/section-4",
+    "suggestedDate": "2026-12-09",
+    "urlExtractionStatus": "",
+    "decomposedCount": 1,
+    "nonDutyCount": 1,
+    "existingMapped": 0,
+    "newCreated": 1,
+    "deltaSummary": {
+      "added": 1,
+      "amended": 0,
+      "withdrawn": 0,
+      "unchanged": 0
+    },
+    "decomposedObligations": [
+      {
+        "duty": "Encrypt all customer PII at rest and in transit across all production systems.",
+        "citation_reference": "Section 4 > § 4.1",
+        "source_snippet": "Firms must encrypt customer PII at rest and in transit.",
+        "proposed_name": "Customer PII Encryption Obligation",
+        "proposed_description": "Ensure customer PII is encrypted at rest and in transit across all databases and pipelines.",
+        "applicability_proposal": "in_scope",
+        "applicability_rationale": "Applies directly to broker-dealer systems storing or transmitting customer PII.",
+        "duplicate_status": "unique",
+        "linked_existing_sys_id": "",
+        "linked_existing_name": "",
+        "change_type": "added",
+        "change_rationale": "New enforceable duty extracted from Section 4.1."
+      }
+    ],
+    "classifiedNonDuties": [
+      {
+        "category": "definition",
+        "section_reference": "Section 4 > § 4.2",
+        "text_snippet": "'Customer PII' means any non-public personal information...",
+        "exclusion_reason": "Definitional clause establishing scope terminology rather than an enforceable duty."
+      }
+    ],
+    "staleObligations": [],
+    "feedDivergences": [],
+    "coverageSummary": "All sections decomposed with hierarchy preserved.",
+    "narrative": "<b>REGULATORY DECOMPOSITION & OBLIGATION MAPPING SUMMARY (FEM-RD-01 to FEM-RD-10):</b>..."
+  }
+}
+```
+
+---
+
+## 9. Agent 5: Process-to-Risk Mapping Specification
+
+### Mission
+Evaluates enterprise risks belonging to a business process's owning **entities / business units** against the process details (`ProcessRiskMappingAgent`). Strictly enforces **FEM v1.2** (`process --exposed_to--> risk`; never maps `process -> control` directly), carries forward existing links idempotently, rejects non-applicable risks with grounded reasons, and identifies residual process risk gaps.
+
+* **Accepted `agent` identifiers**: `"process-risk-mapping"`, `"process-to-risk-mapping"`
+
+### A. Input Payload
+```json
+{
+  "agent": "process-risk-mapping",
+  "platform": "in_memory",
+  "sync": true,
+  "readOnly": true,
+  "data": {
+    "process": {
+      "id": "PRC-001",
+      "name": "Pay Roll Process",
+      "description": "End-to-end employee salary calculation, tax withholding, and direct deposit disbursement.",
+      "category": "Business Process",
+      "owner": "Head of Payroll Operations",
+      "profileSysId": "ENT-US-INC",
+      "profileName": "US Inc."
+    },
+    "risks": [
+      {
+        "id": "RSK-101",
+        "name": "Unauthorized payroll disbursement or ghost employee fraud",
+        "description": "Risk of fraudulent payroll edits or unapproved bank account changes leading to improper salary payouts.",
+        "category": "Operational",
+        "profileSysId": "ENT-US-INC",
+        "profileName": "US Inc."
+      },
+      {
+        "id": "RSK-102",
+        "name": "Front-running of large client credit orders",
+        "description": "Trading desk personnel trade ahead of material client block orders.",
+        "category": "Market Conduct",
+        "profileSysId": "ENT-US-INC",
+        "profileName": "US Inc."
+      }
+    ],
+    "alreadyMappedRiskIds": []
+  }
+}
+```
+*(For live ServiceNow execution: omit `data` and pass `"platform": "servicenow"`, `"targetId": "<sn_risk_process.sys_id>"`, `"instanceId": "instance_004"`.)*
+
+### B. Trace Spans (OpenTelemetry Specification)
+```json
+{
+  "traceId": "trace_prm_51902837411",
+  "agent": "process-risk-mapping",
+  "totalDurationMs": 2410,
+  "spans": [
+    {
+      "spanId": "span_prm_ingest",
+      "name": "adapter.ingest_process_and_entity_risks",
+      "durationMs": 8,
+      "attributes": { "processId": "PRC-001", "entities": ["US Inc."], "candidateRisksCount": 2, "alreadyMappedCount": 0 }
+    },
+    {
+      "spanId": "span_prm_llm_eval",
+      "name": "llm.process_risk_mapping",
+      "model": "gemini-2.5-flash",
+      "durationMs": 1310,
+      "attributes": {
+        "candidate_risks": ["RSK-101", "RSK-102"],
+        "decisions": {
+          "RSK-101": "MATCH (Direct exposure to payroll edits and unauthorized salary payouts)",
+          "RSK-102": "REJECT (Trading-desk market conduct risk unrelated to employee payroll)"
+        }
+      }
+    },
+    {
+      "spanId": "span_prm_gaps",
+      "name": "llm.gap_synthesis",
+      "model": "gemini-2.5-flash",
+      "durationMs": 680,
+      "attributes": {
+        "identified_gaps": [
+          "No payroll tax-withholding compliance risk in US Inc. register",
+          "No employee PII privacy exposure risk mapped"
+        ]
+      }
+    },
+    {
+      "spanId": "span_prm_verify",
+      "name": "verification.dual_model_check",
+      "model": "groq/llama-3.3-70b-versatile",
+      "durationMs": 412,
+      "attributes": { "verdict": "CONCUR", "hardVeto": false }
+    }
+  ]
+}
+```
+
+#### Detailed Span-by-Span Execution & Model Breakdown
+
+1. **`span_prm_ingest` (`adapter.ingest_process_and_entity_risks` — Adapter Layer, 8ms)**:
+   - Fetches the process record (`sn_risk_process` in ServiceNow, `grc__Business_Process__c` in Salesforce, or `data.process` in `InMemoryAdapter`).
+   - Filters `getAllRisks()` to risks matching the process's owning `profileSysId` / `entityIds` / `entityNames`, and fetches `alreadyMappedRiskIds` from `sn_risk_m2m_proc_risk`.
+
+2. **`span_prm_llm_eval` (`llm.process_risk_mapping` — Google Gemini 2.5 Flash, 1310ms)**:
+   - **FEM v1.2 Process-to-Risk Evaluation (`process --exposed_to--> risk`)**:
+     - **`RSK-101` (Unauthorized payroll disbursement)** $\rightarrow$ **`MATCH`**: Directly exposes the Pay Roll Process via payment calculation and direct deposit workflows.
+     - **`RSK-102` (Front-running client orders)** $\rightarrow$ **`REJECT`**: Trading-desk risk with no operational link to employee payroll.
+   - Any candidate risk not explicitly mentioned by the LLM is deterministically placed into `rejected[]`.
+
+3. **`span_prm_gaps` (`llm.gap_synthesis` — Google Gemini 2.5 Flash, 680ms)**:
+   - Identifies missing entity-level risks for the process (e.g., tax-withholding compliance, employee PII privacy) and recommends new risks to register.
+   - In `readOnly: false` mode, writes new links to `sn_risk_m2m_proc_risk` (`u_sn_risk_process`, `u_sn_risk_risk`) and `u_ai_recommendation` on `sn_risk_process`; skipped when `readOnly: true`.
+
+4. **`span_prm_verify` (`verification.dual_model_check` — Groq / Llama-3.3-70B, 412ms)**:
+   - **Independent Verification Gate (`SKILL-11`)**: Confirms matched/rejected rationales match the process description and entity scope, and verifies no forbidden `process -> control` links were proposed (`hardVeto: false`).
+
+### C. Output Response
+```json
+{
+  "success": true,
+  "readOnly": true,
+  "message": "Mapped 1 risk(s) to process \"Pay Roll Process\" (1 new). Rejected 1 risk(s). (read-only mode)",
+  "details": {
+    "processId": "PRC-001",
+    "processName": "Pay Roll Process",
+    "entities": ["US Inc."],
+    "totalRisksEvaluated": 2,
+    "matches": [
+      {
+        "sysId": "RSK-101",
+        "name": "Unauthorized payroll disbursement or ghost employee fraud",
+        "category": "Operational",
+        "entity": "US Inc.",
+        "reason": "Direct exposure: payroll calculation and direct deposit disbursement can suffer fraudulent edits or unauthorized payouts."
+      }
+    ],
+    "rejected": [
+      {
+        "sysId": "RSK-102",
+        "name": "Front-running of large client credit orders",
+        "category": "Market Conduct",
+        "entity": "US Inc.",
+        "reason": "Trading-desk market conduct risk unrelated to employee payroll processing."
+      }
+    ],
+    "justification": "Scoped to US Inc. entity risks; only payroll disbursement fraud directly exposes the Pay Roll Process.",
+    "gaps": "No tax-withholding compliance or employee PII privacy risks exist in the candidate set.",
+    "recommendations": "Add payroll tax compliance and employee PII privacy risks to the US Inc. risk register.",
+    "narrative": "<b>SUMMARY:</b> Mapped 1 risk(s) to process \"Pay Roll Process\" (US Inc.). Rejected 1 risk(s)...",
+    "verified": true
+  }
+}
+```
