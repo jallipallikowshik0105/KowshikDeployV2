@@ -152,7 +152,8 @@ export abstract class BaseGRCAdapter {
     matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
     justification: string,
     gaps: string,
-    summaryHtml?: string
+    summaryHtml?: string,
+    details?: any
   ): Promise<boolean> {
     return true;
   }

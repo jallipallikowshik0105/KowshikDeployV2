@@ -5983,7 +5983,18 @@ TASK:
           newMatchesToWrite.map(m => ({ sysId: m.sysId, name: m.name, reason: m.reason })),
           response.justification || '',
           response.gaps || '',
-          narrative
+          narrative,
+          {
+            processId: processDetails.sysId,
+            processName: processDetails.name,
+            entities: Array.from(new Set([processDetails.profileName, ...(processDetails.entityNames || [])].filter(Boolean))),
+            totalRisksEvaluated: candidateRisks.length,
+            matches: allMatches,
+            rejected,
+            justification: response.justification || '',
+            gaps: response.gaps || '',
+            recommendations: response.recommendation || ''
+          }
         )
       );
 

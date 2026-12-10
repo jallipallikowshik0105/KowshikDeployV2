@@ -1602,27 +1602,69 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
   // (matched, no genuine match, or no controls exist to evaluate), unlike
   // writeRiskControlMapping itself which only fires when there's an actual
   // mapping to persist.
+  private escapeCardHtml(s: any): string {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  private toCardBulletItems(raw: string): string {
+    const lines = raw
+      .split(/\r?\n+/)
+      .map(l => l.replace(/^[\s•\-*]+/, '').trim())
+      .filter(Boolean);
+    const items = lines.length > 0 ? lines : [raw.trim()].filter(Boolean);
+    return items
+      .map((item, i) => `<li style="${i < items.length - 1 ? 'margin-bottom:4px;' : ''}">${this.escapeCardHtml(item)}</li>`)
+      .join('');
+  }
+
+  private buildMappingSummaryCardHtml(opts: {
+    title: string;
+    summaryHtml: string;
+    rationaleTitle: string;
+    rationaleText: string;
+    gapsTitle: string;
+    gapsText: string;
+    actionsHtml: string;
+    matchedCount: number;
+    matchedNoun: string;
+    rejectedCount: number;
+    rejectedNoun: string;
+  }): string {
+    const snBadge =
+      `<span style="display:inline-block;width:24px;height:24px;border-radius:50%;background:#032D42;color:#62D84E;font-size:14px;font-weight:700;text-align:center;line-height:24px;vertical-align:middle;margin-right:8px;">&#10022;</span>`;
+
+    return (
+      `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:18px 20px;color:#1f2937;line-height:1.55;">` +
+      `<div style="margin-bottom:12px;line-height:24px;">${snBadge}<span style="display:inline-block;font-size:16px;font-weight:700;color:#032D42;line-height:24px;vertical-align:middle;">${this.escapeCardHtml(opts.title)}</span></div>` +
+      `<p style="margin:0 0 14px 0;font-size:13.5px;color:#374151;">${opts.summaryHtml}</p>` +
+      `<div style="background:#f5f3ff;border:1px solid #ede9fe;border-left:4px solid #7c3aed;border-radius:6px;padding:12px 16px;margin-bottom:12px;">` +
+      `<div style="font-size:13px;font-weight:700;color:#6d28d9;margin-bottom:6px;">${opts.rationaleTitle}</div>` +
+      `<div style="font-size:13px;color:#374151;">${this.escapeCardHtml(opts.rationaleText)}</div>` +
+      `</div>` +
+      `<div style="background:#fffbeb;border:1px solid #fef3c7;border-left:4px solid #d97706;border-radius:6px;padding:12px 16px;margin-bottom:12px;">` +
+      `<div style="font-size:13px;font-weight:700;color:#b45309;margin-bottom:6px;">${opts.gapsTitle}</div>` +
+      `<ul style="margin:0;padding-left:18px;font-size:13px;color:#374151;">${this.toCardBulletItems(opts.gapsText)}</ul>` +
+      `</div>` +
+      `<div style="background:#ecfdf5;border:1px solid #d1fae5;border-left:4px solid #059669;border-radius:6px;padding:12px 16px;margin-bottom:14px;">` +
+      `<div style="font-size:13px;font-weight:700;color:#047857;margin-bottom:6px;">&#10003;&nbsp; Recommended Actions</div>` +
+      `<ul style="margin:0;padding-left:18px;font-size:13px;color:#374151;">${opts.actionsHtml}</ul>` +
+      `</div>` +
+      `<div>` +
+      `<span style="display:inline-block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-right:6px;margin-bottom:4px;">&#10022; ServiceNow GRC Analyzed</span>` +
+      `<span style="display:inline-block;background:#f3f4f6;color:#374151;border:1px solid #e5e7eb;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-right:6px;margin-bottom:4px;">${opts.matchedCount} ${opts.matchedNoun}${opts.matchedCount === 1 ? '' : 's'}</span>` +
+      `<span style="display:inline-block;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-bottom:4px;">${opts.rejectedCount} ${opts.rejectedNoun}${opts.rejectedCount === 1 ? '' : 's'}</span>` +
+      `</div>` +
+      `</div>`
+    );
+  }
+
   private formatRiskMappingHtml(fallbackText: string, details?: any): string {
     if (!details) return fallbackText;
-
-    const esc = (s: any): string =>
-      String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-
-    const toBulletItems = (raw: string): string => {
-      const lines = raw
-        .split(/\r?\n+/)
-        .map(l => l.replace(/^[\s•\-*]+/, '').trim())
-        .filter(Boolean);
-      const items = lines.length > 0 ? lines : [raw.trim()].filter(Boolean);
-      return items
-        .map((item, i) => `<li style="${i < items.length - 1 ? 'margin-bottom:4px;' : ''}">${esc(item)}</li>`)
-        .join('');
-    };
 
     const matches: any[] = Array.isArray(details.matches) ? details.matches : [];
     const rejected: any[] = Array.isArray(details.rejected) ? details.rejected : [];
@@ -1636,16 +1678,16 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
 
     if (suggested.length > 0 && matches.length === 0 && rejected.length === 0) {
       const entityLabel = String(details.entityLabel || 'entity').toLowerCase();
-      summaryHtml = `No controls exist for ${esc(entityLabel)} &ldquo;<strong>${esc(details.entityName || '')}</strong>&rdquo;. Suggested <strong>${suggested.length}</strong> new control(s) to create.`;
+      summaryHtml = `No controls exist for ${this.escapeCardHtml(entityLabel)} &ldquo;<strong>${this.escapeCardHtml(details.entityName || '')}</strong>&rdquo;. Suggested <strong>${suggested.length}</strong> new control(s) to create.`;
       rationaleTitle = '&#9432;&nbsp; Rationale — Why These Controls';
       rationaleText = details.explanation || 'Not provided.';
       gapsText = 'No existing controls in the library cover this risk.';
       actionsHtml = suggested
-        .map((c, i) => `<li style="${i < suggested.length - 1 ? 'margin-bottom:4px;' : ''}"><strong>${esc(c.name)}</strong>: ${esc(c.description)}</li>`)
+        .map((c, i) => `<li style="${i < suggested.length - 1 ? 'margin-bottom:4px;' : ''}"><strong>${this.escapeCardHtml(c.name)}</strong>: ${this.escapeCardHtml(c.description)}</li>`)
         .join('');
     } else if (matches.length > 0) {
       summaryHtml = `Mapped <strong>${matches.length}</strong> mitigating control(s) to this risk. Rejected <strong>${rejected.length}</strong> candidate control(s).`;
-      actionsHtml = toBulletItems(
+      actionsHtml = this.toCardBulletItems(
         details.recommendations || 'Maintain existing mapped controls and monitor for any identified gaps.'
       );
     } else {
@@ -1653,37 +1695,60 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
       summaryHtml = `Reviewed <strong>${total}</strong> candidate control(s) and found <strong>none</strong> that genuinely mitigate this risk.`;
       rationaleTitle = '&#9432;&nbsp; Rationale — Why Each Control Was Rejected';
       gapsText = details.gaps || 'No existing controls adequately mitigate this risk.';
-      actionsHtml = toBulletItems(
+      actionsHtml = this.toCardBulletItems(
         details.recommendations || 'Create and document a dedicated mitigating control for this risk.'
       );
     }
 
-    const snBadge =
-      `<span style="display:inline-block;width:24px;height:24px;border-radius:50%;background:#032D42;color:#62D84E;font-size:14px;font-weight:700;text-align:center;line-height:24px;vertical-align:middle;margin-right:8px;">&#10022;</span>`;
+    return this.buildMappingSummaryCardHtml({
+      title: 'Control Mapping Summary',
+      summaryHtml,
+      rationaleTitle,
+      rationaleText,
+      gapsTitle: '&#9888;&nbsp; Control Gaps Identified',
+      gapsText,
+      actionsHtml,
+      matchedCount: matches.length,
+      matchedNoun: 'Mitigating Control',
+      rejectedCount: rejected.length,
+      rejectedNoun: 'Rejected Control'
+    });
+  }
 
-    return (
-      `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:18px 20px;color:#1f2937;line-height:1.55;">` +
-      `<div style="margin-bottom:12px;line-height:24px;">${snBadge}<span style="display:inline-block;font-size:16px;font-weight:700;color:#032D42;line-height:24px;vertical-align:middle;">Control Mapping Summary</span></div>` +
-      `<p style="margin:0 0 14px 0;font-size:13.5px;color:#374151;">${summaryHtml}</p>` +
-      `<div style="background:#f5f3ff;border:1px solid #ede9fe;border-left:4px solid #7c3aed;border-radius:6px;padding:12px 16px;margin-bottom:12px;">` +
-      `<div style="font-size:13px;font-weight:700;color:#6d28d9;margin-bottom:6px;">${rationaleTitle}</div>` +
-      `<div style="font-size:13px;color:#374151;">${esc(rationaleText)}</div>` +
-      `</div>` +
-      `<div style="background:#fffbeb;border:1px solid #fef3c7;border-left:4px solid #d97706;border-radius:6px;padding:12px 16px;margin-bottom:12px;">` +
-      `<div style="font-size:13px;font-weight:700;color:#b45309;margin-bottom:6px;">&#9888;&nbsp; Control Gaps Identified</div>` +
-      `<ul style="margin:0;padding-left:18px;font-size:13px;color:#374151;">${toBulletItems(gapsText)}</ul>` +
-      `</div>` +
-      `<div style="background:#ecfdf5;border:1px solid #d1fae5;border-left:4px solid #059669;border-radius:6px;padding:12px 16px;margin-bottom:14px;">` +
-      `<div style="font-size:13px;font-weight:700;color:#047857;margin-bottom:6px;">&#10003;&nbsp; Recommended Actions</div>` +
-      `<ul style="margin:0;padding-left:18px;font-size:13px;color:#374151;">${actionsHtml}</ul>` +
-      `</div>` +
-      `<div>` +
-      `<span style="display:inline-block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-right:6px;margin-bottom:4px;">&#10022; ServiceNow GRC Analyzed</span>` +
-      `<span style="display:inline-block;background:#f3f4f6;color:#374151;border:1px solid #e5e7eb;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-right:6px;margin-bottom:4px;">${matches.length} Mitigating Control${matches.length === 1 ? '' : 's'}</span>` +
-      `<span style="display:inline-block;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;margin-bottom:4px;">${rejected.length} Rejected Control${rejected.length === 1 ? '' : 's'}</span>` +
-      `</div>` +
-      `</div>`
-    );
+  private formatProcessRiskMappingHtml(fallbackText: string, details?: any): string {
+    if (!details) return fallbackText;
+
+    const matches: any[] = Array.isArray(details.matches) ? details.matches : [];
+    const rejected: any[] = Array.isArray(details.rejected) ? details.rejected : [];
+    const entities = Array.isArray(details.entities) && details.entities.length > 0
+      ? ` (${this.escapeCardHtml(details.entities.join(', '))})`
+      : '';
+    const processName = this.escapeCardHtml(details.processName || 'Process');
+    const total = details.totalRisksEvaluated ?? (matches.length + rejected.length);
+
+    const summaryHtml = matches.length > 0
+      ? `Mapped <strong>${matches.length}</strong> risk(s) to process &ldquo;<strong>${processName}</strong>&rdquo;${entities}. Rejected <strong>${rejected.length}</strong> candidate risk(s).`
+      : `Reviewed <strong>${total}</strong> candidate risk(s) for process &ldquo;<strong>${processName}</strong>&rdquo;${entities} and found <strong>none</strong> that directly expose this process.`;
+
+    const rationaleTitle = matches.length > 0
+      ? '&#9432;&nbsp; Rationale — Why Risks Were Picked &amp; Rejected'
+      : '&#9432;&nbsp; Rationale — Why Candidate Risks Were Rejected';
+
+    return this.buildMappingSummaryCardHtml({
+      title: 'Process Risk Mapping Summary',
+      summaryHtml,
+      rationaleTitle,
+      rationaleText: details.justification || 'Not provided.',
+      gapsTitle: '&#9888;&nbsp; Risk Exposure Gaps Identified',
+      gapsText: details.gaps || 'None identified.',
+      actionsHtml: this.toCardBulletItems(
+        details.recommendations || 'Review process exposures and register any missing entity-level risks.'
+      ),
+      matchedCount: matches.length,
+      matchedNoun: 'Mapped Risk',
+      rejectedCount: rejected.length,
+      rejectedNoun: 'Rejected Risk'
+    });
   }
 
   async writeRiskMappingSummary(riskSysId: string, text: string, details?: any): Promise<boolean> {
@@ -3134,8 +3199,10 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
     matchedRisks: Array<{ sysId: string; name: string; reason: string }>,
     justification: string,
     gaps: string,
-    summaryHtml?: string
+    summaryHtml?: string,
+    details?: any
   ): Promise<boolean> {
+    const formattedHtml = this.formatProcessRiskMappingHtml(summaryHtml || '', details);
     if (this.useLive) {
       let allVerified = true;
       for (const risk of matchedRisks) {
@@ -3162,10 +3229,10 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         }
       }
 
-      if (summaryHtml) {
+      if (formattedHtml) {
         for (const table of ['sn_risk_process', 'cmdb_ci_business_process', 'sn_grc_process', 'sn_grc_profile']) {
           try {
-            await this.putRecord(table, processSysId, { u_ai_recommendation: summaryHtml });
+            await this.putRecord(table, processSysId, { u_ai_recommendation: formattedHtml });
             break;
           } catch {
             // try next table
