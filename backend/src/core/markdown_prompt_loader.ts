@@ -449,8 +449,8 @@ export class MarkdownPromptLoader {
       '3. Where an issue is genuinely directly linked to this risk, weigh it by priority: Critical or High priority issues are stronger evidence toward a weaker rating than Low priority ones.',
       '4. Be honest about your basis: where no directly linked issue exists, your rating is an ESTIMATE from rubric thresholds and domain knowledge.',
       '5. CRITICAL: When submitting your rating, structure your justification with:',
-      '   • WHY THIS RATING WAS CHOSEN: Cite the specific rubric band, key drivers with exact numbers.',
-      '   • HOW ACCURATE & GROUNDED: State confidence level, table records evaluated.',
+      '   • Why this rating was chosen: Cite the specific rubric band, key drivers with exact numbers.',
+      '   • How Accurate & Grounded: State confidence level, table records evaluated.',
       '   • Conclusion: Concise executive synthesis.',
       '   • STYLE: Professional, audit-ready language. Do NOT mention internal tool/function names.'
     ].join('\n');
@@ -476,7 +476,7 @@ export class MarkdownPromptLoader {
       'When you have enough evidence, call submit_rating with your final rating; issue_relevant (true only if a',
       'specific issue genuinely influenced THIS factor); relevant_issues (the exact issue description text for each',
       'issue that applied, empty array otherwise); issue_note (one short phrase, under 15 words, on why issues were',
-      'or weren\'t relevant); and justification (must include the structured WHY, HOW ACCURATE, and Conclusion sections).'
+      'or weren\'t relevant); and justification (must include the structured Why this rating was chosen, How Accurate & Grounded, and Conclusion sections).'
     ].join('\n');
   }
 
