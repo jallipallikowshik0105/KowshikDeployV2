@@ -772,18 +772,18 @@ export class ControlEffectivenessAgent {
           // 1. Human-readable comment → additional_comments
           // ============================================================
           const summary = [
-            `🔍 EMA INVESTIGATION — ${isDesign ? 'Control Design' : 'Control Effectiveness'} Assessment`,
+            `🔍 Ema Investigation — ${isDesign ? 'Control Design' : 'Control Effectiveness'} Assessment`,
             '',
             `Rating: ${draft.rating}`,
             `Confidence: ${confidence}`,
             '',
-            'WHAT WAS INVESTIGATED:',
+            'What was Investigated:',
             `  1. Control details & design specifications — investigated control record and specifications for: "${item.controlName}"`,
             `  2. Control tests — ${isDesign ? (testCount > 0 ? `investigated design evaluation tests and found ${testCount} record(s): ${testDetailHuman}` : 'no separate audit execution tests required for design analysis') : `investigated the Control Tests related list on the control and found ${testCount} record(s): ${testDetailHuman}`}`,
             `  3. Associated issues — investigated the Associated Issues tab on the control and found ${allOpenIssues.length} record${allOpenIssues.length !== 1 ? 's' : ''} not yet Closed Complete: ${issueDetailHuman}`,
             `  4. Prior assessment history — ${priorLine}`,
             '',
-            'CONCLUSION:',
+            'Conclusion:',
             draft.justification,
             '',
             `Model: gemini-3.5-flash (Ema) · Assessed: ${formattedDate}`
@@ -797,17 +797,17 @@ export class ControlEffectivenessAgent {
             : 'TOOLS THE AGENT CHOSE TO CALL: none — finalized from the risk/control context alone';
 
           const auditTrail = [
-            `🔍 EMA INVESTIGATION (TECHNICAL / AUDIT TRAIL) — Control Effectiveness Assessment`,
+            `🔍 Ema Investigation (Technical / Audit Trail) — Control Effectiveness Assessment`,
             `${htmlLabel('Rating:')} ${draft.rating}<br>${htmlLabel('Confidence:')} ${confidence}`,
             htmlEscape(toolsUsedLine),
-            htmlLabel('WHAT WAS INVESTIGATED (table-level detail):'),
+            htmlLabel('What was Investigated (table-level detail):'),
             [
               `&nbsp;&nbsp;1. Control details — investigated sn_compliance_control (control record) and found: "${htmlEscape(item.controlName)}"`,
               `&nbsp;&nbsp;2. Control tests — investigated sn_audit_control_test (Control Tests related list on the control) and found ${testCount} record${testCount !== 1 ? 's' : ''}: ${htmlEscape(testDetailTech)}`,
               `&nbsp;&nbsp;3. Associated issues — investigated sn_grc_issue (Issue Management module, same records as the Associated Issues tab on the control) and found ${allOpenIssues.length} record${allOpenIssues.length !== 1 ? 's' : ''} not yet Closed Complete: ${htmlEscape(issueDetailTech)}`,
               `&nbsp;&nbsp;4. Prior assessment history — investigated ${htmlEscape(priorLineTech)}`
             ].join('<br>'),
-            `${htmlLabel('CONCLUSION:')}<br>${htmlEscape(draft.justification)}`,
+            `${htmlLabel('Conclusion:')}<br>${htmlEscape(draft.justification)}`,
             `<i>Model: gemini-3.5-flash (Ema) · Assessed: ${formattedDate}</i>`
           ].join('<br><br>');
 
@@ -2079,27 +2079,27 @@ export class InherentAssessmentAgent {
         }
 
         const comment = [
-          '🔍 EMA INVESTIGATION — Inherent Risk Factor Assessment',
+          '🔍 Ema Investigation — Inherent Risk Factor Assessment',
           '',
           `Rating: ${draft.rating}`,
           `Confidence: ${confidence}`,
           '',
-          'WHAT WAS INVESTIGATED:',
+          'What was Investigated:',
           ...whatSearchedLines,
           '',
-          'CONCLUSION & RATIONALE:',
+          'Conclusion & Rationale:',
           draft.justification,
           '',
           `Model: gemini-3.5-flash (Ema) · Assessed: ${formattedDate}`
         ].join('\n');
 
         const auditTrail = [
-          `🔍 EMA INVESTIGATION (TECHNICAL / AUDIT TRAIL) — Inherent Risk Factor Assessment`,
+          `🔍 Ema Investigation (Technical / Audit Trail) — Inherent Risk Factor Assessment`,
           `${htmlLabel('Rating:')} ${draft.rating}<br>${htmlLabel('Confidence:')} ${confidence}`,
           htmlEscape(toolsUsedLine),
-          htmlLabel('WHAT WAS INVESTIGATED (table-level detail & URLs):'),
+          htmlLabel('What was Investigated (table-level detail & URLs):'),
           auditSearchLines.join('<br>'),
-          `${htmlLabel('CONCLUSION & RATIONALE:')}<br>${htmlEscape(draft.justification)}`,
+          `${htmlLabel('Conclusion & Rationale:')}<br>${htmlEscape(draft.justification)}`,
           `<i>Model: gemini-3.5-flash (Ema) · Assessed: ${formattedDate}</i>`
         ].join('<br><br>');
 

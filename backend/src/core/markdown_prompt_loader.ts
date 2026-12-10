@@ -451,7 +451,7 @@ export class MarkdownPromptLoader {
       '5. CRITICAL: When submitting your rating, structure your justification with:',
       '   • WHY THIS RATING WAS CHOSEN: Cite the specific rubric band, key drivers with exact numbers.',
       '   • HOW ACCURATE & GROUNDED: State confidence level, table records evaluated.',
-      '   • CONCLUSION: Concise executive synthesis.',
+      '   • Conclusion: Concise executive synthesis.',
       '   • STYLE: Professional, audit-ready language. Do NOT mention internal tool/function names.'
     ].join('\n');
 
@@ -476,7 +476,7 @@ export class MarkdownPromptLoader {
       'When you have enough evidence, call submit_rating with your final rating; issue_relevant (true only if a',
       'specific issue genuinely influenced THIS factor); relevant_issues (the exact issue description text for each',
       'issue that applied, empty array otherwise); issue_note (one short phrase, under 15 words, on why issues were',
-      'or weren\'t relevant); and justification (must include the structured WHY, HOW ACCURATE, and CONCLUSION sections).'
+      'or weren\'t relevant); and justification (must include the structured WHY, HOW ACCURATE, and Conclusion sections).'
     ].join('\n');
   }
 
