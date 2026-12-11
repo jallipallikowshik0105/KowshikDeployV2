@@ -5967,6 +5967,16 @@ TASK:
     const newMatchesToWrite = allMatches.filter(m => !alreadyMappedIds.has(m.sysId));
     const carriedCount = allMatches.length - newMatchesToWrite.length;
 
+    tracer.log('RESPONSE', {
+      matchedCount: allMatches.length,
+      newMatchesCount: newMatchesToWrite.length,
+      carriedCount,
+      rejectedCount: rejected.length,
+      matchedRisks: allMatches.map(m => ({ sysId: m.sysId, name: m.name, reason: m.reason })),
+      rejectedRisks: rejected.map(r => ({ sysId: r.sysId, name: r.name, reason: r.reason })),
+      gaps: response.gaps || ''
+    });
+
     const narrative = [
       `${htmlLabel('SUMMARY:')} Mapped ${allMatches.length} risk(s) to process "${htmlEscape(processDetails.name)}" (${htmlEscape(entityDisplay)})${carriedCount > 0 ? ` (${carriedCount} already mapped, ${newMatchesToWrite.length} newly added)` : ''}. Rejected ${rejected.length} risk(s).`,
       `${htmlLabel('RATIONALE:')}<br>${htmlEscape(response.justification || 'Not provided')}`,
@@ -6017,6 +6027,15 @@ TASK:
       }
     };
 
+    tracer.log('COMPLETE', {
+      success: result.success,
+      message: result.message,
+      verified,
+      matchedCount: allMatches.length,
+      newMatchesCount: newMatchesToWrite.length,
+      rejectedCount: rejected.length
+    });
+
     if (!isReadOnly) {
       const writeTraceM = (this.adapter as any).writeObservabilityTrace;
       if (typeof writeTraceM === 'function') {
@@ -6024,6 +6043,7 @@ TASK:
           await writeTraceM.call(this.adapter, {
             agentName: 'ProcessRiskMappingAgent',
             targetId: processSysId,
+            processSysId,
             outcome: 'mapped',
             results: result.details,
             html: tracer.renderHtml('ProcessRiskMappingAgent', processDetails.name || processSysId),
@@ -6033,7 +6053,6 @@ TASK:
       }
     }
 
-    tracer.log('COMPLETE', result);
     return result;
   }
 }
