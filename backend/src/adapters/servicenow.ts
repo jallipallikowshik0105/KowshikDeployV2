@@ -1932,11 +1932,11 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         const dedupeQuery = `u_name=${payload.agentName}^sys_created_on>${fiveMinAgo}^ORDERBYDESCsys_created_on`;
         const recentRows = await this.queryTable<any>('u_ema_audit_trail', {
           sysparm_query: dedupeQuery,
-          sysparm_fields: 'sys_id,u_risk_assessment_number,u_risk',
+          sysparm_fields: 'sys_id,u_risk_assessment_number,u_risk,u_process',
           sysparm_limit: '1'
         });
         if (recentRows.length > 0) {
-          const recentTarget = getValue(recentRows[0].u_risk_assessment_number) || getValue(recentRows[0].u_risk);
+          const recentTarget = getValue(recentRows[0].u_risk_assessment_number) || getValue(recentRows[0].u_risk) || getValue(recentRows[0].u_process);
           if (recentTarget === dedupeTarget || (!recentTarget && recentRows.length > 0)) {
             console.log(`[Ema Observability] DEDUP — Skipping u_ema_audit_trail insert for ${payload.agentName} (target=${dedupeTarget}): recent row ${getValue(recentRows[0].sys_id)} exists (created within last 5 min).`);
             return;
@@ -1971,6 +1971,8 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         postPayload.u_citation = payload.citationSysId || payload.targetId;
       } else if (payload.agentName === 'RiskControlMappingAgent' || payload.agentName === 'IssueIdentificationAgent') {
         postPayload.u_risk = payload.targetId;
+      } else if (payload.agentName === 'ProcessRiskMappingAgent' || payload.processSysId) {
+        postPayload.u_process = payload.processSysId || payload.targetId;
       } else {
         if (payload.citationSysId) {
           postPayload.u_citation = payload.citationSysId;
@@ -1988,10 +1990,11 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         console.log(`[Ema Observability] Trace written to u_ema_audit_trail for ${payload.agentName}`);
       } catch (postErr: any) {
         // Fallback: if custom reference fields fail on the table, post core trace
-        if (postPayload.u_authority_document || postPayload.u_citation) {
+        if (postPayload.u_authority_document || postPayload.u_citation || postPayload.u_process) {
           const fallbackPayload = { ...postPayload };
           delete fallbackPayload.u_authority_document;
           delete fallbackPayload.u_citation;
+          delete fallbackPayload.u_process;
           await this.postRecord('u_ema_audit_trail', fallbackPayload);
           console.log(`[Ema Observability] Trace written to u_ema_audit_trail (fallback without entity link) for ${payload.agentName}`);
         } else {
