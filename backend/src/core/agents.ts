@@ -5926,7 +5926,7 @@ TASK:
       required: ['matched_risks', 'rejected_risks', 'justification', 'gaps', 'recommendation']
     };
 
-    tracer.log('REQUEST', { prompt_preview: prompt.substring(0, 600) });
+    tracer.log('REQUEST', { prompt_preview: prompt });
     const response = await this.llm.generateStructuredOutput<{
       matched_risks: Array<{ index: number; reason: string }>;
       rejected_risks: Array<{ index: number; reason: string }>;
@@ -5972,8 +5972,8 @@ TASK:
       newMatchesCount: newMatchesToWrite.length,
       carriedCount,
       rejectedCount: rejected.length,
-      matchedRisks: allMatches.map(m => ({ sysId: m.sysId, name: m.name, reason: m.reason })),
-      rejectedRisks: rejected.map(r => ({ sysId: r.sysId, name: r.name, reason: r.reason })),
+      matchedRisks: allMatches.map(m => `${m.name} (${m.reason})`),
+      rejectedRisks: rejected.map(r => `${r.name} (${r.reason})`),
       gaps: response.gaps || ''
     });
 
