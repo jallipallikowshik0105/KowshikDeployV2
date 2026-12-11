@@ -1909,6 +1909,7 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
     summary?: string;
     authorityDocSysId?: string;
     citationSysId?: string;
+    processSysId?: string;
   }): Promise<void> {
     // CRITICAL FIX: Write to ServiceNow if we have credentials, even if useLive detection failed
     // This ensures audit trail is created for all instances with valid URL + auth header
