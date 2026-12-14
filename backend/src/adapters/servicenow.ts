@@ -3377,9 +3377,13 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         });
         for (const t of testRows || []) {
           const cId = getValue(t.control);
-          if (cId && !ctrlLastTest.has(cId)) {
+          const stateDisp = (getDisplayValue(t.state) || '').toLowerCase();
+          const effDisp = getDisplayValue(t.effectiveness) || getDisplayValue(t.result) || '';
+          // Only completed tests count as a prior test for deferral; Open/In-Progress tests are not completed evidence
+          const isCompleted = effDisp.trim().length > 0 || stateDisp.includes('clos') || stateDisp.includes('comp');
+          if (cId && isCompleted && !ctrlLastTest.has(cId)) {
             const dt = (getValue(t.sys_updated_on) || getValue(t.sys_created_on) || '').substring(0, 10);
-            const res = getDisplayValue(t.effectiveness) || getDisplayValue(t.result) || getDisplayValue(t.state) || 'Completed';
+            const res = effDisp || getDisplayValue(t.state) || 'Completed';
             ctrlLastTest.set(cId, { date: dt, result: res });
           }
         }

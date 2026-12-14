@@ -6133,7 +6133,9 @@ export class ControlTestingPlanningAgent {
 
     for (const ctrl of universe.controls) {
       const freqYears = ControlTestingPlanningAgent.FREQUENCY_YEARS[ctrl.highestRiskRating] || 5;
-      const lastYear = ctrl.lastTestDate && /^\d{4}/.test(ctrl.lastTestDate)
+      const resultLower = (ctrl.lastTestResult || '').toLowerCase();
+      const isUncompletedPrior = !ctrl.lastTestResult || resultLower === 'open' || resultLower.includes('progress') || resultLower.includes('pending');
+      const lastYear = !isUncompletedPrior && ctrl.lastTestDate && /^\d{4}/.test(ctrl.lastTestDate)
         ? parseInt(ctrl.lastTestDate.substring(0, 4), 10)
         : null;
       const dueYear = lastYear ? lastYear + freqYears : planYear;
