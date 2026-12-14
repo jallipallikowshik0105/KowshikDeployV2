@@ -3529,7 +3529,26 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
         }
       }
 
-      // 4. Create sn_audit_test_plan records (deduplicated by controlId) & link -> Test plans tab
+      // 4. Reuse/update existing sn_audit_test_plan per control (or create if none) & link -> Test plans tab
+      const existingTpByControl = new Map<string, string>();
+      const allCtrlIds = Array.from(new Set(plannedControls.map((c: any) => c.controlId).filter(Boolean)));
+      if (allCtrlIds.length > 0) {
+        try {
+          const existingTps = await this.queryTable<any>('sn_audit_test_plan', {
+            sysparm_query: `controlIN${allCtrlIds.join(',')}^ORDERBYDESCsys_created_on`,
+            sysparm_fields: 'sys_id,control',
+            sysparm_limit: '500'
+          });
+          for (const row of existingTps || []) {
+            const cId = getValue(row.control);
+            const tpId = getValue(row.sys_id);
+            if (cId && tpId && !existingTpByControl.has(cId)) {
+              existingTpByControl.set(cId, tpId);
+            }
+          }
+        } catch { /* best-effort lookup */ }
+      }
+
       const createdForControl = new Set<string>();
       for (const rev of reviews) {
         for (const ctrl of rev.controls || []) {
@@ -3554,7 +3573,7 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
               ? rawTitle
               : rawTitle.substring(0, 39).replace(/\s+\S*$/, '').trim() || rawTitle.substring(0, 40);
 
-            const tp = await this.postRecord('sn_audit_test_plan', {
+            const tpPayload = {
               control: ctrl.controlId,
               short_description: shortName,
               design_expectations: designExpectations,
@@ -3563,8 +3582,13 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
                 ? `${ctrl.inclusionRationale} (Risks: ${linkedRisksStr})`
                 : `Verify control design alignment with linked risks (${linkedRisksStr}).`,
               operation_assessment_procedures: `${ctrl.testingMethod || 'Sample-based'} (${ctrl.effectiveRiskRating} / ${ctrl.frequencyRule}). ${ctrl.inclusionRationale || ''}`
-            });
-            const tpId = getValue(tp?.sys_id);
+            };
+
+            const existingTpId = existingTpByControl.get(ctrl.controlId);
+            const tp = existingTpId
+              ? await this.putRecord('sn_audit_test_plan', existingTpId, tpPayload)
+              : await this.postRecord('sn_audit_test_plan', tpPayload);
+            const tpId = existingTpId || getValue(tp?.sys_id);
             if (tpId) {
               testPlanSysIds.push(tpId);
               if (engagementSysId) {

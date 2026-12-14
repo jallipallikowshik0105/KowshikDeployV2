@@ -6243,7 +6243,8 @@ TASK:
    - testType: "Operating Effectiveness", "Design Effectiveness", or "Operating Effectiveness (Closure Validation)"
    - testingMethod: e.g., "Full-population", "Sample-based (2 quarterly cycles)", "Sample-based (25 daily items)", "Walkthrough & Design Inspection"
    - inclusionRationale: concise audit-ready rationale citing the risk rating, frequency rule, prior test, and/or open issues.
-4. Provide a concise executiveSummary of the ${planYear} plan.`;
+4. CRITICAL: You MUST assign EVERY control index from 1 to ${includedCandidates.length} into a Test Review — do NOT omit any control.
+5. Provide a concise executiveSummary of the ${planYear} plan.`;
 
       const schema = {
         type: 'OBJECT',
@@ -6315,30 +6316,93 @@ TASK:
           .filter(Boolean)
       })).filter(rev => rev.controls.length > 0);
 
-      // Ensure every included candidate is placed even if LLM omitted an index
+      // If the LLM omitted any indices, run a targeted pass on just those remaining controls so every control gets a custom rationale
       const unplaced = includedCandidates
         .map((c, idx) => ({ c, idx: idx + 1 }))
         .filter(({ idx }) => !placedIndices.has(idx));
       if (unplaced.length > 0) {
-        annualPlanDraft.push({
-          testReviewName: `Additional In-Scope Controls (${universe.entityName})`,
-          targetQuarter: `Q2 ${planYear}`,
-          controls: unplaced.map(({ c }) => ({
-            controlId: c.controlId,
-            controlName: c.controlName,
-            effectiveRiskRating: c.highestRiskRating,
-            frequencyRule: c.frequencyRule,
-            mandatory: c.mandatory,
-            testType: c.lastTestDate ? 'Operating Effectiveness' : 'Design & Operating Effectiveness',
-            testingMethod: 'Sample-based',
-            satisfiesObligations: c.mappedObligationIds,
-            satisfiesRisks: c.mappedRiskNames,
-            lastTestDate: c.lastTestDate || 'None',
-            lastTestResult: c.lastTestResult || 'N/A',
-            openIssues: c.openIssues || [],
-            inclusionRationale: `Included under ${c.frequencyRule}.`
-          }))
-        });
+        try {
+          const remLines = unplaced.map(({ c }, i) =>
+            `[${i + 1}] ${c.controlName} | EffectiveRating: ${c.highestRiskRating} | Rule: ${c.frequencyRule} | Risks: ${c.mappedRiskNames.join(', ') || 'Entity-level'}`
+          ).join('\n');
+          const remPrompt = `Group and design test plans for ALL ${unplaced.length} remaining controls for "${universe.entityName}" (${planYear}). Assign EVERY index 1..${unplaced.length}:\n${remLines}`;
+          const remPlan = await this.llm.generateStructuredOutput<{
+            test_reviews: Array<{
+              testReviewName: string;
+              targetQuarter: string;
+              controls: Array<{ index: number; testType: string; testingMethod: string; inclusionRationale: string }>;
+            }>;
+          }>(remPrompt, 'You are an expert GRC Compliance Testing Planner.', schema);
+          const remPlaced = new Set<number>();
+          for (const rev of remPlan.test_reviews || []) {
+            const ctrls = (rev.controls || []).map(item => {
+              const entry = unplaced[item.index - 1];
+              if (!entry) return null;
+              remPlaced.add(item.index);
+              const c = entry.c;
+              return {
+                controlId: c.controlId,
+                controlName: c.controlName,
+                effectiveRiskRating: c.highestRiskRating,
+                frequencyRule: c.frequencyRule,
+                mandatory: c.mandatory,
+                testType: item.testType,
+                testingMethod: item.testingMethod,
+                satisfiesObligations: c.mappedObligationIds,
+                satisfiesRisks: c.mappedRiskNames,
+                lastTestDate: c.lastTestDate || 'None',
+                lastTestResult: c.lastTestResult || 'N/A',
+                openIssues: c.openIssues || [],
+                inclusionRationale: item.inclusionRationale
+              };
+            }).filter(Boolean);
+            if (ctrls.length > 0) {
+              annualPlanDraft.push({ testReviewName: rev.testReviewName, targetQuarter: rev.targetQuarter, controls: ctrls });
+            }
+          }
+          const stillUnplaced = unplaced.filter((_, i) => !remPlaced.has(i + 1));
+          if (stillUnplaced.length > 0) {
+            annualPlanDraft.push({
+              testReviewName: `Additional In-Scope Controls (${universe.entityName})`,
+              targetQuarter: `Q2 ${planYear}`,
+              controls: stillUnplaced.map(({ c }) => ({
+                controlId: c.controlId,
+                controlName: c.controlName,
+                effectiveRiskRating: c.highestRiskRating,
+                frequencyRule: c.frequencyRule,
+                mandatory: c.mandatory,
+                testType: c.lastTestDate ? 'Operating Effectiveness' : 'Design & Operating Effectiveness',
+                testingMethod: 'Sample-based',
+                satisfiesObligations: c.mappedObligationIds,
+                satisfiesRisks: c.mappedRiskNames,
+                lastTestDate: c.lastTestDate || 'None',
+                lastTestResult: c.lastTestResult || 'N/A',
+                openIssues: c.openIssues || [],
+                inclusionRationale: `Scheduled under ${c.frequencyRule} for ${c.mappedRiskNames.join(', ') || universe.entityName}.`
+              }))
+            });
+          }
+        } catch {
+          annualPlanDraft.push({
+            testReviewName: `Additional In-Scope Controls (${universe.entityName})`,
+            targetQuarter: `Q2 ${planYear}`,
+            controls: unplaced.map(({ c }) => ({
+              controlId: c.controlId,
+              controlName: c.controlName,
+              effectiveRiskRating: c.highestRiskRating,
+              frequencyRule: c.frequencyRule,
+              mandatory: c.mandatory,
+              testType: c.lastTestDate ? 'Operating Effectiveness' : 'Design & Operating Effectiveness',
+              testingMethod: 'Sample-based',
+              satisfiesObligations: c.mappedObligationIds,
+              satisfiesRisks: c.mappedRiskNames,
+              lastTestDate: c.lastTestDate || 'None',
+              lastTestResult: c.lastTestResult || 'N/A',
+              openIssues: c.openIssues || [],
+              inclusionRationale: `Scheduled under ${c.frequencyRule} for ${c.mappedRiskNames.join(', ') || universe.entityName}.`
+            }))
+          });
+        }
       }
 
       if (llmPlan.executiveSummary) executiveSummary = llmPlan.executiveSummary;
