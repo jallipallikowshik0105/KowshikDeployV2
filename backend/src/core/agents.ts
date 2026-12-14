@@ -6,7 +6,7 @@
 import axios from 'axios';
 import { BaseGRCAdapter } from '../adapters/base';
 import { BaseLLMClient, ToolDeclaration } from '../llm/llm_client';
-import { Risk, Control, TestEvidence, Factor, ProcessDetails } from './models';
+import { Risk, Control, TestEvidence, Factor, ProcessDetails, ControlTestingUniverse, ControlTestingCandidate } from './models';
 import { AgentTracer } from './tracer';
 import { FieldMetadataUtils } from './field_metadata_utils';
 import { promptLoader } from './markdown_prompt_loader';
@@ -6047,6 +6047,363 @@ TASK:
             outcome: 'mapped',
             results: result.details,
             html: tracer.renderHtml('ProcessRiskMappingAgent', processDetails.name || processSysId),
+            summary: result.message
+          });
+        } catch (_) { /* observability is best-effort */ }
+      }
+    }
+
+    return result;
+  }
+}
+
+// ============================================================================
+// 9. Control Testing Planning Agent (Entity-Triggered Annual & 5-Year Plan)
+// ============================================================================
+// Builds a risk-based annual + 5-year control testing plan for an entity.
+// Deterministic policy rules:
+//   - Residual Risk -> Max Frequency: Critical=1yr, High=2yr, Moderate=3yr, Low=5yr
+//   - High-Water Mark: shared controls inherit the highest linked risk rating
+//   - Mandatory Overrides: open High/Critical issues, failed prior test, key control, or never tested
+//   - Human Checkpoint: always creates Draft plan; never auto-approves
+export class ControlTestingPlanningAgent {
+  private static readonly FREQUENCY_YEARS: Record<'Critical' | 'High' | 'Moderate' | 'Low', number> = {
+    Critical: 1,
+    High: 2,
+    Moderate: 3,
+    Low: 5
+  };
+
+  constructor(private adapter: BaseGRCAdapter, private llm: BaseLLMClient) { }
+
+  async execute(entitySysId: string, options?: { planYear?: number; readOnly?: boolean; dryRun?: boolean }) {
+    const isReadOnly = Boolean(options?.readOnly || options?.dryRun);
+    const planYear = Number(options?.planYear || new Date().getFullYear());
+    const tracer = new AgentTracer();
+    tracer.log('START', { entitySysId, planYear, readOnly: isReadOnly });
+
+    const universe: ControlTestingUniverse | null = await this.adapter.getControlTestingUniverse(entitySysId, planYear);
+    if (!universe) {
+      tracer.log('ERROR', { error: 'Entity or control testing universe not found' });
+      return {
+        success: false,
+        readOnly: isReadOnly,
+        message: 'Entity or control testing universe not found',
+        details: null
+      };
+    }
+
+    tracer.log('INFO', {
+      entityName: universe.entityName,
+      planYear,
+      riskCount: universe.risks.length,
+      controlCount: universe.controls.length
+    });
+
+    // 1. Coverage gaps: Critical or High risks with 0 mapped controls
+    const coveredRiskIds = new Set(universe.controls.flatMap(c => c.mappedRiskIds));
+    const coverageGaps = universe.risks
+      .filter(r => (r.residualBand === 'Critical' || r.residualBand === 'High') && !coveredRiskIds.has(r.id))
+      .map(r => ({
+        riskId: r.id,
+        riskName: r.name,
+        riskTheme: r.riskTheme,
+        residualBand: r.residualBand,
+        reason: `${r.residualBand} residual risk has no mapped controls in the testing universe.`
+      }));
+
+    // 2. Deterministic due-year & mandatory-override evaluation per control
+    const includedCandidates: Array<ControlTestingCandidate & {
+      frequencyYears: number;
+      frequencyRule: string;
+      mandatory: boolean;
+      mandatoryReasons: string[];
+      dueYear: number;
+    }> = [];
+
+    const deferredRegister: Array<{
+      controlId: string;
+      controlName: string;
+      effectiveRiskRating: string;
+      lastTestDate: string;
+      nextTargetTestYear: number;
+      status: 'Deferred';
+      deferralRationale: string;
+    }> = [];
+
+    for (const ctrl of universe.controls) {
+      const freqYears = ControlTestingPlanningAgent.FREQUENCY_YEARS[ctrl.highestRiskRating] || 5;
+      const lastYear = ctrl.lastTestDate && /^\d{4}/.test(ctrl.lastTestDate)
+        ? parseInt(ctrl.lastTestDate.substring(0, 4), 10)
+        : null;
+      const dueYear = lastYear ? lastYear + freqYears : planYear;
+
+      const mandatoryReasons: string[] = [];
+      const highIssues = (ctrl.openIssues || []).filter(i => {
+        const p = (i.priority || '').toLowerCase();
+        return p.includes('crit') || p.includes('high') || p === '1' || p === '2';
+      });
+      if (highIssues.length > 0) {
+        mandatoryReasons.push(`Open High/Critical issue (${highIssues.map(i => i.number || i.desc).join(', ')})`);
+      }
+      if ((ctrl.lastTestResult || '').toLowerCase().includes('fail') || (ctrl.lastTestResult || '').toLowerCase().includes('ineffect')) {
+        mandatoryReasons.push(`Prior test ${ctrl.lastTestResult} (${ctrl.lastTestDate || 'recent'})`);
+      }
+      if (ctrl.isKeyControl) {
+        mandatoryReasons.push('Key Control');
+      }
+      if (!lastYear) {
+        mandatoryReasons.push('No prior test recorded');
+      }
+
+      const mandatory = mandatoryReasons.length > 0;
+      const freqRule = mandatory && dueYear > planYear
+        ? `Mandatory Override (${mandatoryReasons.join(' + ')})`
+        : `Up to ${freqYears} year${freqYears === 1 ? '' : 's'} (${ctrl.highestRiskRating})`;
+
+      if (mandatory || dueYear <= planYear) {
+        includedCandidates.push({
+          ...ctrl,
+          frequencyYears: freqYears,
+          frequencyRule: freqRule,
+          mandatory,
+          mandatoryReasons,
+          dueYear: mandatory ? planYear : dueYear
+        });
+      } else {
+        deferredRegister.push({
+          controlId: ctrl.controlId,
+          controlName: ctrl.controlName,
+          effectiveRiskRating: ctrl.highestRiskRating,
+          lastTestDate: ctrl.lastTestDate || 'N/A',
+          nextTargetTestYear: dueYear,
+          status: 'Deferred',
+          deferralRationale: `Mitigates ${ctrl.highestRiskRating} risk (${freqYears}-year max cycle). Last tested ${ctrl.lastTestDate} (${ctrl.lastTestResult || 'Passed'}) with 0 High/Critical open issues; next target test year is ${dueYear}.`
+        });
+      }
+    }
+
+    // 3. Build 5-Year Rolling Schedule by Risk Theme
+    const themeMap = new Map<string, { riskTheme: string; currentRating: 'Critical' | 'High' | 'Moderate' | 'Low'; targetYears: Set<number> }>();
+    const rank: Record<string, number> = { Critical: 4, High: 3, Moderate: 2, Low: 1 };
+    for (const r of universe.risks) {
+      const existing = themeMap.get(r.riskTheme);
+      if (!existing) {
+        themeMap.set(r.riskTheme, { riskTheme: r.riskTheme, currentRating: r.residualBand, targetYears: new Set<number>() });
+      } else if (rank[r.residualBand] > rank[existing.currentRating]) {
+        existing.currentRating = r.residualBand;
+      }
+    }
+    for (const inc of includedCandidates) {
+      const themes = inc.mappedRiskThemes.length > 0 ? inc.mappedRiskThemes : ['General Compliance'];
+      for (const th of themes) {
+        if (!themeMap.has(th)) themeMap.set(th, { riskTheme: th, currentRating: inc.highestRiskRating, targetYears: new Set<number>() });
+        const entry = themeMap.get(th)!;
+        for (let y = planYear; y <= planYear + 4; y += inc.frequencyYears) {
+          entry.targetYears.add(y);
+        }
+      }
+    }
+    for (const def of deferredRegister) {
+      const ctrl = universe.controls.find(c => c.controlId === def.controlId);
+      const themes = ctrl && ctrl.mappedRiskThemes.length > 0 ? ctrl.mappedRiskThemes : ['General Compliance'];
+      for (const th of themes) {
+        if (!themeMap.has(th)) themeMap.set(th, { riskTheme: th, currentRating: (ctrl?.highestRiskRating || 'Low'), targetYears: new Set<number>() });
+        if (def.nextTargetTestYear <= planYear + 4) {
+          themeMap.get(th)!.targetYears.add(def.nextTargetTestYear);
+        }
+      }
+    }
+    const fiveYearSchedule = Array.from(themeMap.values()).map(t => ({
+      riskTheme: t.riskTheme,
+      currentRating: t.currentRating,
+      targetYears: Array.from(t.targetYears).sort((a, b) => a - b)
+    }));
+
+    // 4. LLM Clustering, Test Strategy & Written Rationales
+    let annualPlanDraft: any[] = [];
+    let executiveSummary = `Prepared ${planYear} risk-based testing plan for ${universe.entityName}: ${includedCandidates.length} control(s) due/mandatory, ${deferredRegister.length} deferred.`;
+
+    if (includedCandidates.length > 0) {
+      const candidateLines = includedCandidates.map((c, idx) =>
+        `[${idx + 1}] ${c.controlName} (ID: ${c.controlId}) | EffectiveRating: ${c.highestRiskRating} | Rule: ${c.frequencyRule} | Mandatory: ${c.mandatory} | LastTest: ${c.lastTestDate || 'None'} (${c.lastTestResult || 'N/A'}) | Risks: ${c.mappedRiskNames.join(', ') || 'None'} | Obligations: ${c.mappedObligationIds.join(', ') || 'None'} | OpenIssues: ${c.openIssues.length}`
+      ).join('\n');
+
+      const prompt = `You are a Head of Compliance Testing designing the ${planYear} Annual Control Testing Plan for entity "${universe.entityName}".
+
+INCLUDED CONTROLS FOR ${planYear} (determined by risk frequency & mandatory overrides):
+${candidateLines}
+
+TASK:
+1. Group these controls into logical consolidated "Test Reviews" by Risk Theme / Domain (e.g., "Access Control & Governance Review", "Payroll Ops Issue Closure Validation").
+2. For each Test Review, assign a balanced targetQuarter ("Q1 ${planYear}", "Q2 ${planYear}", "Q3 ${planYear}", or "Q4 ${planYear}") — prioritize Mandatory / Critical / High items in Q1–Q2.
+3. For each control inside a review, recommend:
+   - testType: "Operating Effectiveness", "Design Effectiveness", or "Operating Effectiveness (Closure Validation)"
+   - testingMethod: e.g., "Full-population", "Sample-based (2 quarterly cycles)", "Sample-based (25 daily items)", "Walkthrough & Design Inspection"
+   - inclusionRationale: concise audit-ready rationale citing the risk rating, frequency rule, prior test, and/or open issues.
+4. Provide a concise executiveSummary of the ${planYear} plan.`;
+
+      const schema = {
+        type: 'OBJECT',
+        properties: {
+          test_reviews: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                testReviewName: { type: 'STRING' },
+                targetQuarter: { type: 'STRING' },
+                controls: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      index: { type: 'INTEGER' },
+                      testType: { type: 'STRING' },
+                      testingMethod: { type: 'STRING' },
+                      inclusionRationale: { type: 'STRING' }
+                    },
+                    required: ['index', 'testType', 'testingMethod', 'inclusionRationale']
+                  }
+                }
+              },
+              required: ['testReviewName', 'targetQuarter', 'controls']
+            }
+          },
+          executiveSummary: { type: 'STRING' }
+        },
+        required: ['test_reviews', 'executiveSummary']
+      };
+
+      tracer.log('REQUEST', { prompt_preview: prompt });
+      const llmPlan = await this.llm.generateStructuredOutput<{
+        test_reviews: Array<{
+          testReviewName: string;
+          targetQuarter: string;
+          controls: Array<{ index: number; testType: string; testingMethod: string; inclusionRationale: string }>;
+        }>;
+        executiveSummary: string;
+      }>(prompt, 'You are an expert GRC Compliance Testing Planner.', schema);
+
+      const placedIndices = new Set<number>();
+      annualPlanDraft = (llmPlan.test_reviews || []).map(rev => ({
+        testReviewName: rev.testReviewName,
+        targetQuarter: rev.targetQuarter,
+        controls: (rev.controls || [])
+          .map(item => {
+            const c = includedCandidates[item.index - 1];
+            if (!c) return null;
+            placedIndices.add(item.index);
+            return {
+              controlId: c.controlId,
+              controlName: c.controlName,
+              effectiveRiskRating: c.highestRiskRating,
+              frequencyRule: c.frequencyRule,
+              mandatory: c.mandatory,
+              testType: item.testType,
+              testingMethod: item.testingMethod,
+              satisfiesObligations: c.mappedObligationIds,
+              satisfiesRisks: c.mappedRiskNames,
+              lastTestDate: c.lastTestDate || 'None',
+              lastTestResult: c.lastTestResult || 'N/A',
+              openIssues: c.openIssues || [],
+              inclusionRationale: item.inclusionRationale
+            };
+          })
+          .filter(Boolean)
+      })).filter(rev => rev.controls.length > 0);
+
+      // Ensure every included candidate is placed even if LLM omitted an index
+      const unplaced = includedCandidates
+        .map((c, idx) => ({ c, idx: idx + 1 }))
+        .filter(({ idx }) => !placedIndices.has(idx));
+      if (unplaced.length > 0) {
+        annualPlanDraft.push({
+          testReviewName: `Additional In-Scope Controls (${universe.entityName})`,
+          targetQuarter: `Q2 ${planYear}`,
+          controls: unplaced.map(({ c }) => ({
+            controlId: c.controlId,
+            controlName: c.controlName,
+            effectiveRiskRating: c.highestRiskRating,
+            frequencyRule: c.frequencyRule,
+            mandatory: c.mandatory,
+            testType: c.lastTestDate ? 'Operating Effectiveness' : 'Design & Operating Effectiveness',
+            testingMethod: 'Sample-based',
+            satisfiesObligations: c.mappedObligationIds,
+            satisfiesRisks: c.mappedRiskNames,
+            lastTestDate: c.lastTestDate || 'None',
+            lastTestResult: c.lastTestResult || 'N/A',
+            openIssues: c.openIssues || [],
+            inclusionRationale: `Included under ${c.frequencyRule}.`
+          }))
+        });
+      }
+
+      if (llmPlan.executiveSummary) executiveSummary = llmPlan.executiveSummary;
+    }
+
+    tracer.log('RESPONSE', {
+      testReviewCount: annualPlanDraft.length,
+      plannedControlsCount: includedCandidates.length,
+      deferredCount: deferredRegister.length,
+      coverageGapsCount: coverageGaps.length,
+      plannedControls: includedCandidates.map(c => `${c.controlName} (${c.highestRiskRating} / ${c.frequencyRule})`),
+      deferredControls: deferredRegister.map(d => `${d.controlName} (Deferred to ${d.nextTargetTestYear})`)
+    });
+
+    const narrative = [
+      `${htmlLabel(`CONTROL TESTING PLAN SUMMARY (${planYear}):`)} Prepared ${annualPlanDraft.length} Test Review(s) covering ${includedCandidates.length} control(s) for "${htmlEscape(universe.entityName)}". Deferred ${deferredRegister.length} control(s).`,
+      `${htmlLabel('EXECUTIVE SUMMARY:')}<br>${htmlEscape(executiveSummary)}`,
+      ...(coverageGaps.length > 0
+        ? [`${htmlLabel('COVERAGE GAPS:')}<br>${coverageGaps.map(g => `• ${htmlEscape(g.riskName)} (${htmlEscape(g.residualBand)}): ${htmlEscape(g.reason)}`).join('<br>')}`]
+        : [])
+    ].join('<br><br>');
+
+    const planDetails = {
+      entityId: universe.entityId,
+      entityName: universe.entityName,
+      planYear,
+      universeRiskIds: universe.risks.map(r => r.id),
+      executiveSummary,
+      annualPlanDraft,
+      deferredRegister,
+      fiveYearSchedule,
+      coverageGaps,
+      narrative
+    };
+
+    let writeResult: { engagementSysId?: string; testPlanSysIds?: string[]; verified: boolean } = { verified: true };
+    if (!isReadOnly) {
+      writeResult = await this.adapter.writeControlTestingPlan(entitySysId, planYear, planDetails, narrative);
+    }
+
+    const result = {
+      success: true,
+      readOnly: isReadOnly,
+      message: `Drafted ${planYear} Control Testing Plan for "${universe.entityName}": ${annualPlanDraft.length} Test Review(s), ${includedCandidates.length} planned control(s), ${deferredRegister.length} deferred.${isReadOnly ? ' (read-only mode)' : ''}`,
+      details: {
+        ...planDetails,
+        ...writeResult
+      }
+    };
+
+    tracer.log('COMPLETE', {
+      success: result.success,
+      message: result.message,
+      verified: writeResult.verified,
+      engagementSysId: writeResult.engagementSysId || null
+    });
+
+    if (!isReadOnly) {
+      const writeTraceM = (this.adapter as any).writeObservabilityTrace;
+      if (typeof writeTraceM === 'function') {
+        try {
+          await writeTraceM.call(this.adapter, {
+            agentName: 'ControlTestingPlanningAgent',
+            targetId: entitySysId,
+            outcome: 'planned',
+            results: result.details,
+            html: tracer.renderHtml('ControlTestingPlanningAgent', `${universe.entityName} (${planYear})`),
             summary: result.message
           });
         } catch (_) { /* observability is best-effort */ }

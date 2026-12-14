@@ -1,5 +1,5 @@
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails } from '../core/models';
+import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails, ControlTestingUniverse } from '../core/models';
 
 export interface InMemoryAgentPayload {
   risk?: {
@@ -711,6 +711,78 @@ export class InMemoryAdapter extends BaseGRCAdapter {
       timestamp: new Date().toISOString()
     });
     return true;
+  }
+
+  async getControlTestingUniverse(entitySysId: string, planYear: number): Promise<ControlTestingUniverse | null> {
+    const raw = this.rawData as any;
+    const entityObj = raw.entity || {};
+    const entityId = entityObj.id || entityObj.sysId || entitySysId;
+    const entityName = entityObj.name || raw.risk?.entity || raw.risk?.profileName || 'Default Entity';
+    const normBand = (b: string): 'Critical' | 'High' | 'Moderate' | 'Low' => {
+      const v = (b || '').toLowerCase();
+      if (v.includes('crit')) return 'Critical';
+      if (v.includes('high')) return 'High';
+      if (v.includes('mod')) return 'Moderate';
+      return 'Low';
+    };
+    const rank: Record<string, number> = { Critical: 4, High: 3, Moderate: 2, Low: 1 };
+
+    const risks = (Array.isArray(raw.risks) ? raw.risks : []).map((r: any, idx: number) => ({
+      id: r.id || r.sysId || `RSK-${idx + 1}`,
+      name: r.name || 'Unnamed Risk',
+      riskTheme: r.riskTheme || r.category || 'General Compliance',
+      residualBand: normBand(r.residualBand || r.residual || 'Moderate')
+    }));
+    const riskById = new Map<string, any>(risks.map((r: any) => [r.id, r]));
+
+    const controls = (Array.isArray(raw.controls) ? raw.controls : []).map((c: any, idx: number) => {
+      const mappedRiskIds: string[] = Array.isArray(c.mappedRiskIds) ? c.mappedRiskIds : [];
+      const linkedRisks = mappedRiskIds.map(id => riskById.get(id)).filter(Boolean);
+      let highest: 'Critical' | 'High' | 'Moderate' | 'Low' = 'Low';
+      for (const lr of linkedRisks) {
+        if ((rank[lr.residualBand] || 1) > (rank[highest] || 1)) highest = lr.residualBand;
+      }
+      return {
+        controlId: c.id || c.sysId || `CTL-${idx + 1}`,
+        controlName: c.name || 'Unnamed Control',
+        description: c.description || '',
+        category: c.category || 'General',
+        isKeyControl: Boolean(c.isKeyControl),
+        mappedRiskIds,
+        mappedRiskNames: linkedRisks.map((lr: any) => lr.name),
+        mappedRiskThemes: Array.from(new Set(linkedRisks.map((lr: any) => lr.riskTheme))),
+        mappedObligationIds: Array.isArray(c.mappedObligationIds) ? c.mappedObligationIds : [],
+        highestRiskRating: highest,
+        lastTestDate: c.lastTestDate,
+        lastTestResult: c.lastTestResult,
+        openIssues: Array.isArray(c.openIssues) ? c.openIssues : []
+      };
+    });
+
+    return {
+      entityId,
+      entityName,
+      planYear: Number(raw.planYear || planYear || new Date().getFullYear()),
+      risks,
+      controls
+    };
+  }
+
+  async writeControlTestingPlan(
+    entitySysId: string,
+    planYear: number,
+    planDetails: any,
+    summaryHtml: string
+  ): Promise<{ engagementSysId?: string; testPlanSysIds?: string[]; verified: boolean }> {
+    (this.recordedWrites as any).controlTestingPlans = (this.recordedWrites as any).controlTestingPlans || [];
+    (this.recordedWrites as any).controlTestingPlans.push({
+      entitySysId,
+      planYear,
+      planDetails,
+      summaryHtml,
+      timestamp: new Date().toISOString()
+    });
+    return { verified: true };
   }
 
   async getRisk(riskSysId: string): Promise<Risk | null> {

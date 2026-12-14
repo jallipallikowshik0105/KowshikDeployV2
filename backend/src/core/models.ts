@@ -245,3 +245,33 @@ export interface ProcessDetails {
   entityNames?: string[];
 }
 
+// Control Testing Planning (Entity-triggered Annual + 5-Year Risk-Based Plan)
+export interface ControlTestingCandidate {
+  controlId: string;
+  controlName: string;
+  description?: string;
+  category?: string;
+  isKeyControl?: boolean;
+  mappedRiskIds: string[];
+  mappedRiskNames: string[];
+  mappedRiskThemes: string[];
+  mappedObligationIds: string[];
+  highestRiskRating: 'Critical' | 'High' | 'Moderate' | 'Low';
+  lastTestDate?: string;
+  lastTestResult?: string;
+  openIssues: Array<{ number?: string; desc: string; priority?: string }>;
+}
+
+export interface ControlTestingUniverse {
+  entityId: string;
+  entityName: string;
+  planYear: number;
+  risks: Array<{
+    id: string;
+    name: string;
+    riskTheme: string;
+    residualBand: 'Critical' | 'High' | 'Moderate' | 'Low';
+  }>;
+  controls: ControlTestingCandidate[];
+}
+

@@ -1,5 +1,5 @@
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, Factor, FactorResponse, Issue, ProcessDetails } from '../core/models';
+import { Risk, Control, TestEvidence, Factor, FactorResponse, Issue, ProcessDetails, ControlTestingUniverse, ControlTestingCandidate } from '../core/models';
 import axios from 'axios';
 import { AgentTracer } from '../core/tracer';
 import { recordSpan } from '../core/observability';
@@ -3253,5 +3253,335 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
       `================================================================================\n`
     );
     return true;
+  }
+
+  // ── Control Testing Planning Operations (Entity-triggered) ────────────────
+
+  private normalizeRiskBand(raw: string): 'Critical' | 'High' | 'Moderate' | 'Low' {
+    const v = (raw || '').toLowerCase();
+    if (v.includes('crit') || v.includes('very high') || v === '4') return 'Critical';
+    if (v.includes('high') || v === '3') return 'High';
+    if (v.includes('mod') || v.includes('med') || v === '2') return 'Moderate';
+    return 'Low';
+  }
+
+  private maxRiskBand(bands: Array<'Critical' | 'High' | 'Moderate' | 'Low'>): 'Critical' | 'High' | 'Moderate' | 'Low' {
+    const rank: Record<string, number> = { Critical: 4, High: 3, Moderate: 2, Low: 1 };
+    let best: 'Critical' | 'High' | 'Moderate' | 'Low' = 'Low';
+    for (const b of bands) {
+      if ((rank[b] || 1) > (rank[best] || 1)) best = b;
+    }
+    return best;
+  }
+
+  async getControlTestingUniverse(entitySysId: string, planYear: number): Promise<ControlTestingUniverse | null> {
+    if (!this.useLive) {
+      const entity = sn_grc_profile.find(p => p.sys_id === entitySysId) || sn_grc_profile[0];
+      const risks = await this.getAllRisks();
+      const entityRisks = risks.filter(r => r.profileSysId === entity.sys_id);
+      const controls = await this.getControlsForEntity(entity.sys_id);
+      return {
+        entityId: entity.sys_id,
+        entityName: entity.name,
+        planYear,
+        risks: entityRisks.map(r => ({
+          id: r.sysId,
+          name: r.name,
+          riskTheme: (r as any).category || 'Operational',
+          residualBand: 'High' as const
+        })),
+        controls: controls.map((c, idx) => ({
+          controlId: c.sysId,
+          controlName: c.name,
+          description: c.description,
+          category: c.category || 'General',
+          isKeyControl: idx === 0,
+          mappedRiskIds: entityRisks.map(r => r.sysId),
+          mappedRiskNames: entityRisks.map(r => r.name),
+          mappedRiskThemes: [c.category || 'Operational'],
+          mappedObligationIds: [],
+          highestRiskRating: entityRisks.length > 0 ? 'High' : 'Low',
+          openIssues: []
+        }))
+      };
+    }
+
+    // 1. Fetch entity details
+    let entityName = entitySysId;
+    try {
+      const profs = await this.queryTable<any>('sn_grc_profile', {
+        sysparm_query: `sys_id=${entitySysId}`,
+        sysparm_fields: 'sys_id,name',
+        sysparm_limit: '1'
+      });
+      if (profs && profs.length > 0) {
+        entityName = getDisplayValue(profs[0].name) || entitySysId;
+      }
+    } catch { /* fallback to entitySysId */ }
+
+    // 2. Fetch entity risks + ratings
+    const riskRows = await this.queryTable<any>('sn_risk_risk', {
+      sysparm_query: `profile=${entitySysId}^ORDERBYname`,
+      sysparm_fields: 'sys_id,name,category,residual_risk,calculated_residual_risk,inherent_risk,u_residual_band',
+      sysparm_limit: '100'
+    }).catch(() => []);
+
+    const risks = (riskRows || []).map((r: any) => {
+      const rawBand =
+        getDisplayValue(r.u_residual_band) ||
+        getDisplayValue(r.calculated_residual_risk) ||
+        getDisplayValue(r.residual_risk) ||
+        getDisplayValue(r.inherent_risk) ||
+        'Moderate';
+      return {
+        id: getValue(r.sys_id),
+        name: getDisplayValue(r.name) || 'Unnamed Risk',
+        riskTheme: getDisplayValue(r.category) || 'General Compliance',
+        residualBand: this.normalizeRiskBand(rawBand)
+      };
+    });
+    const riskById = new Map(risks.map(r => [r.id, r]));
+
+    // 3. Fetch controls for entity
+    const controls = await this.getControlsForEntity(entitySysId);
+
+    // 4. Fetch risk-control links
+    const ctrlToRiskIds = new Map<string, string[]>();
+    if (risks.length > 0) {
+      try {
+        const m2mRows = await this.queryTable<any>('sn_risk_m2m_risk_control', {
+          sysparm_query: `sn_risk_riskIN${risks.map(r => r.id).join(',')}`,
+          sysparm_fields: 'sn_risk_risk,sn_compliance_control',
+          sysparm_limit: '500'
+        });
+        for (const row of m2mRows || []) {
+          const rId = getValue(row.sn_risk_risk);
+          const cId = getValue(row.sn_compliance_control);
+          if (rId && cId) {
+            const arr = ctrlToRiskIds.get(cId) || [];
+            if (!arr.includes(rId)) arr.push(rId);
+            ctrlToRiskIds.set(cId, arr);
+          }
+        }
+      } catch { /* best-effort */ }
+    }
+
+    // 5. Fetch prior control tests & entity open issues
+    const ctrlLastTest = new Map<string, { date: string; result: string }>();
+    if (controls.length > 0) {
+      try {
+        const testRows = await this.queryTable<any>('sn_audit_control_test', {
+          sysparm_query: `controlIN${controls.map(c => c.sysId).join(',')}^ORDERBYDESCsys_created_on`,
+          sysparm_fields: 'sys_id,control,state,effectiveness,result,sys_updated_on,sys_created_on',
+          sysparm_limit: '300'
+        });
+        for (const t of testRows || []) {
+          const cId = getValue(t.control);
+          if (cId && !ctrlLastTest.has(cId)) {
+            const dt = (getValue(t.sys_updated_on) || getValue(t.sys_created_on) || '').substring(0, 10);
+            const res = getDisplayValue(t.effectiveness) || getDisplayValue(t.result) || getDisplayValue(t.state) || 'Completed';
+            ctrlLastTest.set(cId, { date: dt, result: res });
+          }
+        }
+      } catch { /* best-effort */ }
+    }
+
+    const entityIssues = await this.getEntityIssues(entitySysId).catch(() => []);
+
+    const candidates: ControlTestingCandidate[] = controls.map(c => {
+      const linkedRIds = ctrlToRiskIds.get(c.sysId) || [];
+      const linkedRisks = linkedRIds.map(id => riskById.get(id)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+      const highestRiskRating = linkedRisks.length > 0
+        ? this.maxRiskBand(linkedRisks.map(r => r.residualBand))
+        : (risks.length > 0 ? this.maxRiskBand(risks.map(r => r.residualBand)) : 'Low');
+      const lastTest = ctrlLastTest.get(c.sysId);
+      const relatedIssues = entityIssues
+        .filter(i => (i.desc || '').toLowerCase().includes(c.name.toLowerCase().substring(0, 15)))
+        .map(i => ({ number: i.number, desc: i.desc, priority: i.priority }));
+
+      return {
+        controlId: c.sysId,
+        controlName: c.name,
+        description: c.description,
+        category: c.category || 'General',
+        isKeyControl: Boolean((c as any).key_control),
+        mappedRiskIds: linkedRisks.map(r => r.id),
+        mappedRiskNames: linkedRisks.map(r => r.name),
+        mappedRiskThemes: Array.from(new Set(linkedRisks.map(r => r.riskTheme))),
+        mappedObligationIds: [],
+        highestRiskRating,
+        lastTestDate: lastTest?.date,
+        lastTestResult: lastTest?.result,
+        openIssues: relatedIssues
+      };
+    });
+
+    return {
+      entityId: entitySysId,
+      entityName,
+      planYear,
+      risks,
+      controls: candidates
+    };
+  }
+
+  async writeControlTestingPlan(
+    entitySysId: string,
+    planYear: number,
+    planDetails: any,
+    summaryHtml: string
+  ): Promise<{ engagementSysId?: string; testPlanSysIds?: string[]; verified: boolean }> {
+    const reviews: any[] = Array.isArray(planDetails?.annualPlanDraft) ? planDetails.annualPlanDraft : [];
+    const deferred: any[] = Array.isArray(planDetails?.deferredRegister) ? planDetails.deferredRegister : [];
+    const fiveYear: any[] = Array.isArray(planDetails?.fiveYearSchedule) ? planDetails.fiveYearSchedule : [];
+    const plannedControls = reviews.flatMap(r => Array.isArray(r.controls) ? r.controls : []);
+
+    const deferredNote = deferred.length > 0
+      ? `\nDeferred Controls (${deferred.length}): ` + deferred.slice(0, 6).map((d: any) => `${d.controlName} -> ${d.nextTargetTestYear} (${d.effectiveRiskRating})`).join('; ')
+      : '';
+    const fiveYearNote = fiveYear.length > 0
+      ? `\n5-Year Schedule: ` + fiveYear.map((f: any) => `${f.riskTheme} (${f.currentRating}): [${(f.targetYears || []).join(', ')}]`).join(' | ')
+      : '';
+
+    const cardHtml = this.buildMappingSummaryCardHtml({
+      title: `Control Testing Plan Summary (${planYear})`,
+      summaryHtml: `Prepared <strong>${reviews.length}</strong> draft Test Review(s) covering <strong>${plannedControls.length}</strong> control(s) for &ldquo;<strong>${this.escapeCardHtml(planDetails?.entityName || entitySysId)}</strong>&rdquo;. Deferred/relied-upon: <strong>${deferred.length}</strong> control(s).`,
+      rationaleTitle: '&#9432;&nbsp; Executive Planning Rationale &amp; 5-Year Schedule',
+      rationaleText: `${planDetails?.executiveSummary || 'Risk-based annual control testing plan drafted from entity residual risk ratings, prior test dates, and open issues.'}${fiveYearNote}${deferredNote}`,
+      gapsTitle: '&#9888;&nbsp; Coverage Gaps &amp; Deferred Controls',
+      gapsText: [
+        ...(Array.isArray(planDetails?.coverageGaps) && planDetails.coverageGaps.length > 0
+          ? planDetails.coverageGaps.map((g: any) => `GAP: ${g.riskName || g.id} (${g.residualBand}): ${g.reason}`)
+          : ['No unmitigated Critical/High risk coverage gaps detected.']),
+        ...deferred.slice(0, 5).map((d: any) => `DEFERRED to ${d.nextTargetTestYear}: ${d.controlName} — ${d.deferralRationale}`)
+      ].join('\n'),
+      actionsHtml: reviews.length > 0
+        ? reviews.map((r: any, i: number) =>
+            `<li style="${i < reviews.length - 1 ? 'margin-bottom:4px;' : ''}"><strong>${this.escapeCardHtml(r.testReviewName)}</strong> (${this.escapeCardHtml(r.targetQuarter)}) — ${(r.controls || []).map((c: any) => `${this.escapeCardHtml(c.controlName)} [${this.escapeCardHtml(c.effectiveRiskRating)}]`).join(', ')}</li>`
+          ).join('')
+        : '<li>No controls due for testing in this cycle.</li>',
+      matchedCount: plannedControls.length,
+      matchedNoun: 'Planned Control',
+      rejectedCount: deferred.length,
+      rejectedNoun: 'Deferred Control'
+    });
+
+    if (!this.useLive) {
+      console.warn(`[MOCK-MODE WRITE] writeControlTestingPlan entity=${entitySysId}, year=${planYear}, reviews=${reviews.length}, plannedControls=${plannedControls.length}`);
+      return { verified: true };
+    }
+
+    let engagementSysId: string | undefined;
+    const testPlanSysIds: string[] = [];
+    let verified = true;
+
+    try {
+      const eng = await this.postRecord('sn_audit_engagement', {
+        name: `${planDetails?.entityName || entitySysId} — ${planYear} Annual Control Testing Plan`,
+        short_description: `AI-drafted ${planYear} risk-based control testing plan (${plannedControls.length} controls)`,
+        description: planDetails?.executiveSummary || summaryHtml,
+        html_description: cardHtml,
+        state: '1',
+        audit_period_start: `${planYear}-01-01`,
+        audit_period_end: `${planYear}-12-31`
+      });
+      engagementSysId = getValue(eng?.sys_id);
+
+      if (engagementSysId) {
+        // 1. Link Entity (sn_grc_profile) -> Entities tab
+        await this.postRecord('sn_audit_m2m_profile_engagement', {
+          sn_audit_engagement: engagementSysId,
+          sn_grc_profile: entitySysId
+        }).catch((e: any) => console.warn(`[ServiceNowAdapter] Failed linking entity to engagement: ${e.message}`));
+
+        // 2. Link unique planned Controls -> Controls tab (ignore ServiceNow Prevent duplicates BR)
+        const uniqueControlIds = Array.from(new Set(plannedControls.map((c: any) => c.controlId).filter(Boolean)));
+        for (const cId of uniqueControlIds) {
+          await this.postRecord('sn_audit_m2m_control_engagement', {
+            sn_audit_engagement: engagementSysId,
+            sn_compliance_control: cId
+          }).catch((e: any) => {
+            const detail = String(e.response?.data?.error?.detail || e.message || '');
+            if (!detail.includes('Prevent duplicates')) {
+              console.warn(`[ServiceNowAdapter] Failed linking control ${cId} to engagement: ${e.message}`);
+            }
+          });
+        }
+
+        // 3. Link unique Risks -> Risks tab (ignore ServiceNow Prevent duplicates BR)
+        const universeRisks: any[] = Array.isArray(planDetails?.universeRiskIds) ? planDetails.universeRiskIds : [];
+        const gapRiskIds = Array.isArray(planDetails?.coverageGaps) ? planDetails.coverageGaps.map((g: any) => g.riskId).filter(Boolean) : [];
+        const uniqueRiskIds = Array.from(new Set([...universeRisks, ...gapRiskIds]));
+        for (const rId of uniqueRiskIds) {
+          await this.postRecord('sn_audit_m2m_risk_engagement', {
+            sn_audit_engagement: engagementSysId,
+            sn_risk_risk: rId
+          }).catch((e: any) => {
+            const detail = String(e.response?.data?.error?.detail || e.message || '');
+            if (!detail.includes('Prevent duplicates')) {
+              console.warn(`[ServiceNowAdapter] Failed linking risk ${rId} to engagement: ${e.message}`);
+            }
+          });
+        }
+      }
+
+      // 4. Create sn_audit_test_plan records (deduplicated by controlId) & link -> Test plans tab
+      const createdForControl = new Set<string>();
+      for (const rev of reviews) {
+        for (const ctrl of rev.controls || []) {
+          if (createdForControl.has(ctrl.controlId)) continue;
+          createdForControl.add(ctrl.controlId);
+          try {
+            const linkedRisksStr = (ctrl.satisfiesRisks || []).join(', ') || 'Entity-level';
+            const linkedOblsStr = (ctrl.satisfiesObligations || []).join(', ') || 'None';
+            const openIssuesCount = Array.isArray(ctrl.openIssues) ? ctrl.openIssues.length : 0;
+            const designExpectations =
+              `Trigger: ${ctrl.frequencyRule} | Effective Residual Risk: ${ctrl.effectiveRiskRating} | Mandatory: ${ctrl.mandatory ? 'Yes' : 'No'} | ` +
+              `Linked Risks: ${linkedRisksStr} | Linked Obligations: ${linkedOblsStr}`;
+            const operationExpectations =
+              `Test Type: ${ctrl.testType} | Method: ${ctrl.testingMethod || 'Sample-based'} | Target Quarter: ${rev.targetQuarter} | ` +
+              `Prior Test: ${ctrl.lastTestDate || 'None'} (${ctrl.lastTestResult || 'N/A'}) | Open Issues: ${openIssuesCount} | ` +
+              `Rationale: ${ctrl.inclusionRationale || ''}`;
+
+            const tp = await this.postRecord('sn_audit_test_plan', {
+              control: ctrl.controlId,
+              short_description: `[${rev.targetQuarter}] ${rev.testReviewName} — ${ctrl.controlName}`,
+              design_expectations: designExpectations,
+              operation_expectations: operationExpectations,
+              design_assessment_procedures: ctrl.testType?.includes('Design')
+                ? `${ctrl.inclusionRationale} (Risks: ${linkedRisksStr})`
+                : `Verify control design alignment with linked risks (${linkedRisksStr}).`,
+              operation_assessment_procedures: `${ctrl.testingMethod || 'Sample-based'} (${ctrl.effectiveRiskRating} / ${ctrl.frequencyRule}). ${ctrl.inclusionRationale || ''}`
+            });
+            const tpId = getValue(tp?.sys_id);
+            if (tpId) {
+              testPlanSysIds.push(tpId);
+              if (engagementSysId) {
+                await this.postRecord('sn_audit_m2m_test_plan_engagement', {
+                  sn_audit_test_plan: tpId,
+                  sn_audit_engagement: engagementSysId
+                }).catch((e: any) => {
+                  const detail = String(e.response?.data?.error?.detail || e.message || '');
+                  if (!detail.includes('Prevent duplicates')) {
+                    console.warn(`[ServiceNowAdapter] Failed linking test plan ${tpId} to engagement: ${e.message}`);
+                  }
+                });
+              }
+            }
+          } catch (tpErr: any) {
+            console.warn(`[ServiceNowAdapter] Failed creating sn_audit_test_plan for ${ctrl.controlId}: ${tpErr.message}`);
+            verified = false;
+          }
+        }
+      }
+
+      // Best-effort summary write on entity profile
+      await this.putRecord('sn_grc_profile', entitySysId, { u_ai_recommendation: cardHtml }).catch(() => { });
+    } catch (e: any) {
+      console.warn(`[ServiceNowAdapter] writeControlTestingPlan failed: ${e.message}`);
+      verified = false;
+    }
+
+    return { engagementSysId, testPlanSysIds, verified };
   }
 }

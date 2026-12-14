@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { BaseGRCAdapter } from './base';
-import { Risk, Control, TestEvidence, Factor, FactorResponse, ProcessDetails } from '../core/models';
+import { Risk, Control, TestEvidence, Factor, FactorResponse, ProcessDetails, ControlTestingUniverse } from '../core/models';
 import { recordSpan } from '../core/observability';
 
 export function convertHtmlToPlainText(html: string): string {
@@ -1357,5 +1357,45 @@ export class SalesforceAdapter extends BaseGRCAdapter {
   ): Promise<boolean> {
     console.log(`[SalesforceAdapter] Mapped ${matchedRisks.length} risk(s) to process ${processSysId}.`);
     return true;
+  }
+
+  async getControlTestingUniverse(entitySysId: string, planYear: number): Promise<ControlTestingUniverse | null> {
+    const risks = await this.getAllRisks();
+    const entityRisks = risks.filter(r => r.profileSysId === entitySysId);
+    const controls = await this.getControlsForEntity(entitySysId);
+    const entityName = entityRisks[0]?.profileName || 'Enterprise Entity';
+    return {
+      entityId: entitySysId,
+      entityName,
+      planYear,
+      risks: entityRisks.map(r => ({
+        id: r.sysId,
+        name: r.name,
+        riskTheme: 'Operational',
+        residualBand: 'High' as const
+      })),
+      controls: controls.map(c => ({
+        controlId: c.sysId,
+        controlName: c.name,
+        description: c.description,
+        category: c.category || 'General',
+        mappedRiskIds: entityRisks.map(r => r.sysId),
+        mappedRiskNames: entityRisks.map(r => r.name),
+        mappedRiskThemes: ['Operational'],
+        mappedObligationIds: [],
+        highestRiskRating: entityRisks.length > 0 ? 'High' : 'Low',
+        openIssues: []
+      }))
+    };
+  }
+
+  async writeControlTestingPlan(
+    entitySysId: string,
+    planYear: number,
+    planDetails: any,
+    summaryHtml: string
+  ): Promise<{ engagementSysId?: string; testPlanSysIds?: string[]; verified: boolean }> {
+    console.log(`[SalesforceAdapter] Drafted ${planYear} Control Testing Plan for entity ${entitySysId}.`);
+    return { verified: true };
   }
 }

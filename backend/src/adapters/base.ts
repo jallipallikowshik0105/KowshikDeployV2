@@ -1,4 +1,4 @@
-import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails } from '../core/models';
+import { Risk, Control, TestEvidence, AssessmentInstance, Factor, FactorResponse, ProcessDetails, ControlTestingUniverse } from '../core/models';
 import { FieldMetadata, PlatformTerminology, FieldRelationship } from '../core/generated_adapter_config';
 
 export abstract class BaseGRCAdapter {
@@ -156,5 +156,18 @@ export abstract class BaseGRCAdapter {
     details?: any
   ): Promise<boolean> {
     return true;
+  }
+
+  // Control Testing Planning Operations (Entity-triggered)
+  async getControlTestingUniverse(entitySysId: string, planYear: number): Promise<ControlTestingUniverse | null> {
+    return null;
+  }
+  async writeControlTestingPlan(
+    entitySysId: string,
+    planYear: number,
+    planDetails: any,
+    summaryHtml: string
+  ): Promise<{ engagementSysId?: string; testPlanSysIds?: string[]; verified: boolean }> {
+    return { verified: true };
   }
 }
