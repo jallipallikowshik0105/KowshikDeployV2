@@ -3566,12 +3566,8 @@ export class ServiceNowAdapter extends BaseGRCAdapter {
               `Prior Test: ${ctrl.lastTestDate || 'None'} (${ctrl.lastTestResult || 'N/A'}) | Open Issues: ${openIssuesCount} | ` +
               `Rationale: ${ctrl.inclusionRationale || ''}`;
 
-            // ServiceNow sn_audit_test_plan.short_description (Name) has a 40-char max length
-            const qTag = String(rev.targetQuarter || '').replace(/\s*20(\d{2})/, '-$1').trim();
-            const rawTitle = qTag ? `[${qTag}] ${ctrl.controlName}` : ctrl.controlName;
-            const shortName = rawTitle.length <= 40
-              ? rawTitle
-              : rawTitle.substring(0, 39).replace(/\s+\S*$/, '').trim() || rawTitle.substring(0, 40);
+            const rawTitle = `[${rev.targetQuarter}] ${rev.testReviewName} — ${ctrl.controlName}`;
+            const shortName = rawTitle.length <= 400 ? rawTitle : rawTitle.substring(0, 397) + '...';
 
             const tpPayload = {
               control: ctrl.controlId,
